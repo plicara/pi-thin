@@ -4,6 +4,10 @@
   "private": true,
   "description": "A thin Pi harness mode: bash-only loadout, raw-session memory search, context meter, and an ask-first permission gate.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plicara/pi-thin.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.5"

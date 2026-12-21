@@ -1,8 +1,12 @@
 # pi-thin
 
-A thin, memory-literate Pi extension built from the research in [../simple-harness-compendium.md](../simple-harness-compendium.md) and [../pi-thin-harness.md](../pi-thin-harness.md).
+An extension for the [Pi](https://github.com/earendil-works/pi) coding agent that takes most of the harness away: a short prompt, `bash` as the only working tool, and full-text search over every past session, so the model can look things up instead of being told.
 
-**v0.1.0 — built and verified against Pi 1.10.0 / Node 26.15.1 (2026-12-20).**
+```bash
+pi -e git:github.com/plicara/pi-thin --thin
+```
+
+**v0.1.0 — verified against Pi 1.10.0 / Node 26.15.1.** An experiment: it runs correctly, but there is no evidence yet that it works better than default Pi.
 
 ## What it does
 
@@ -19,27 +23,21 @@ Opt-in **thin mode** for a Pi session:
 | Authority gate | In thin mode, destructive bash commands and writes to protected paths require `ctx.ui.confirm()`; without a UI they are blocked. Advisory pattern matching — **not a sandbox**. |
 | Persistence | Thin on/off state and the prior tool list are stored as a `pi-thin-mode` custom session entry; `/resume`, reload and `/tree` navigation follow the state recorded on the active branch, for tools, prompt and status together. `--thin` starts thin in a new session; without it, `/new` starts in normal mode. |
 
-## Install / try
+## Install
 
-No global install was performed. Try it for one invocation:
+| To | Run |
+| --- | --- |
+| Try it once, changing no settings | `pi -e git:github.com/plicara/pi-thin --thin` |
+| Try it without your other packages | `pi -ne -e git:github.com/plicara/pi-thin --thin` |
+| Install it for every session | `pi install git:github.com/plicara/pi-thin` |
+| Remove it | `pi remove git:github.com/plicara/pi-thin` |
+| Run a local clone | `pi -e ./src/index.ts --thin` |
 
-```bash
-# clean-ish run using only this extension (explicit -e still loads with -ne)
-pi -ne -e /Users/adrian/Documents/research/bitter-lesson-agents/pi-thin/src/index.ts
+Installing adds the package to `~/.pi/agent/settings.json`. Pi still starts in normal mode; thin mode comes on with `/thin on` or `--thin`. Extensions run with your permissions, so review the code first.
 
-# start with thin mode already on for this run
-pi -ne -e ./path/to/pi-thin/src/index.ts --thin
-```
+**Privacy:** in thin mode the model can search all your past Pi sessions, from every project. Whatever it finds is sent to the provider of the model you are using.
 
 With a prompt on the command line, put `--thin` before another option (`pi --thin -p "…"`) or end the options with `--`. Pi reads the word after an extension flag as its value, so `pi -p --thin "…"` drops the prompt and exits without an error.
-
-Or from within the `pi-thin` folder:
-
-```bash
-pi -ne -e ./src/index.ts
-```
-
-To install as a local Pi package later (not done here): `pi install /Users/adrian/Documents/research/bitter-lesson-agents/pi-thin` — `package.json` declares `pi.extensions: ["./src/index.ts"]`. Installing changes personal Pi settings; review the code first.
 
 ## Usage
 
@@ -125,11 +123,11 @@ No runtime imports from Pi host packages (only erased `import type`), so the mod
 
 1. **Unit/integration tests — 35/35 pass**
    ```bash
-   cd pi-thin && node --test tests/
+   node --test tests/
    ```
    Covers: session index sync/search/filter/read/list/update/delete, malformed lines, FTS query safety, root resolution, gate patterns, protected paths, thin prompt bounds/hiding, state lookup, context totals/formatting, and a mock `ExtensionAPI` exercising `/thin on|off`, `before_agent_start`, all four tools, gate confirm/block/no-UI, persisted restore, and `--thin` flag.
 2. **Clean Pi prompt build** (Pi's own `buildSystemPromptSections` fed the transformed options):
-   `sections = preamble, project_context, model, cwd`; `docs=false`, `rules=false`, `skills=false`, custom section absent, `contextFiles` preserved, preamble 135 words, no leaked rule/skill text. (Ad-hoc command; documented in final response.)
+   `sections = preamble, project_context, model, cwd`; `docs=false`, `rules=false`, `skills=false`, custom section absent, `contextFiles` preserved, preamble 135 words, no leaked rule/skill text. (Ad hoc.)
 3. **Live Pi RPC smoke — PASS** (no model call, temp agent dir, `-ne -e`, temp skill):
    ```bash
    node scripts/rpc-smoke.mjs
@@ -151,10 +149,8 @@ No runtime imports from Pi host packages (only erased `import type`), so the mod
 10. **The 400k default, real model** (ad hoc): one session printed 24 files of random data, was compacted at about 409k in 6 s, finished the job, still knew a fact from its first message, and recovered an exact value from the third file through the log. Pi estimates new tool output at 4 characters per token, so dense data can overshoot the cap by some tens of thousands of tokens.
 11. **Memory and coding together, real model** (ad hoc): a policy agreed in one old session and replaced in a later one had to be found and implemented. 4 of 4 runs used the newer one and gave its date. One of them ran in the TUI, followed by resume, both gate answers, a compaction, Escape, `/thin off` and `/new`.
 
-These are small runs that show the pieces work. They say nothing yet about whether thin mode does better than default Pi; that is the pilot in [../pi-thin-harness.md](../pi-thin-harness.md).
+These are small runs that show the pieces work. They say nothing yet about whether thin mode does better than default Pi; that still needs a side-by-side comparison.
 
 ## Sources
 
-- [../simple-harness-compendium.md](../simple-harness-compendium.md) — why this shape: Freehand, thin harnesses, the Dec 2026 agent-memory debate.
-- [../pi-thin-harness.md](../pi-thin-harness.md) — design and decisions.
-- `RESEARCH.md` — the Pi 1.10.0 API contracts and file paths this build relies on.
+`RESEARCH.md` lists the Pi 1.10.0 API contracts and file paths this build relies on.
