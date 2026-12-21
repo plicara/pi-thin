@@ -25,8 +25,9 @@ import {
 	THIN_TOOL_NAMES,
 	applyThinPromptOptions,
 	findThinModeState,
+	type ThinModeState,
 } from "./thin-mode.ts";
-import { DEFAULT_CONTEXT_LIMIT, buildCompaction, parseTokenLimit } from "./context-cap.ts";
+import { DEFAULT_CONTEXT_LIMIT, buildCompaction, parseTokenLimit, type Host } from "./context-cap.ts";
 import { formatNow, formatWhen } from "./dates.ts";
 import { evaluateToolGate } from "./safety.ts";
 import { formatContextStatus, formatInt, summarizeBranch } from "./context-meter.ts";
@@ -188,11 +189,14 @@ function entriesInContext(ctx: ExtensionContext): { sessionId: string; entryIds:
 
 function getSessionRoots(pi: ExtensionAPI, ctx: ExtensionContext): string[] {
 	let settingsSessionDir: string | undefined;
+	let extraDirs: string[] = [];
 	try {
 		const settings = pi.getSettings() as Record<string, unknown> | undefined;
 		if (settings && typeof settings.sessionDir === "string" && settings.sessionDir.trim()) {
 			settingsSessionDir = settings.sessionDir.trim();
 		}
+		const extra = (settings?.thin as { extraSessionDirs?: unknown } | undefined)?.extraSessionDirs;
+		if (Array.isArray(extra)) extraDirs = extra.filter((dir): dir is string => typeof dir === "string" && dir.trim() !== "");
 	} catch {
 		// Use defaults when settings are unavailable.
 	}
@@ -211,6 +215,7 @@ function getSessionRoots(pi: ExtensionAPI, ctx: ExtensionContext): string[] {
 			// No session directory available.
 		}
 	}
+	roots.push(...extraDirs.map((dir) => resolve(agentDir(), expandHome(dir.trim()))));
 	return [...new Set(roots)];
 }
 
@@ -275,7 +280,14 @@ function formatSessionList(sessions: SessionSummary[], current: string | null): 
 	return lines.join("\n");
 }
 
-export default function (pi: ExtensionAPI) {
+export interface ThinOptions {
+	/** Start sessions in thin mode unless it was turned off in that session. For the standalone command. */
+	thinByDefault?: boolean;
+	/** Pi's summary functions, when the caller has already loaded Pi. */
+	host?: Host;
+}
+
+export default function (pi: ExtensionAPI, { thinByDefault = false, host }: ThinOptions = {}) {
 	let enabled = false;
 	let savedTools: string[] | undefined;
 	let index: SessionIndex | null = null;
@@ -358,7 +370,7 @@ export default function (pi: ExtensionAPI) {
 	 * Pi restores the loadout of the branch's last run, which can disagree: thin
 	 * mode may have been toggled after that run, or before any run recorded one.
 	 */
-	const syncStateFromBranch = (ctx: ExtensionContext) => {
+	const syncStateFromBranch = (ctx: ExtensionContext): ThinModeState | null => {
 		let branch: unknown = [];
 		try {
 			branch = ctx.sessionManager.getBranch();
@@ -372,7 +384,7 @@ export default function (pi: ExtensionAPI) {
 		if (enabled) {
 			pi.setActiveTools(thinToolNames());
 			setThinStatus(ctx, "thin on");
-			return;
+			return state;
 		}
 		clearThinStatus(ctx);
 		const active = pi.getActiveTools();
@@ -381,6 +393,7 @@ export default function (pi: ExtensionAPI) {
 			const restore = [savedTools, previouslySaved].find((tools) => tools && tools.length > 0);
 			pi.setActiveTools([...(restore ?? PI_DEFAULT_TOOLS)]);
 		}
+		return state;
 	};
 
 	pi.registerFlag(FLAG_NAME, {
@@ -572,8 +585,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx: ExtensionContext) => {
-		syncStateFromBranch(ctx);
-		if (!enabled && pi.getFlag(FLAG_NAME) === true) enableThin(ctx, true);
+		const state = syncStateFromBranch(ctx);
+		if (!enabled && (pi.getFlag(FLAG_NAME) === true || (thinByDefault && !state))) enableThin(ctx, true);
 		const limit = pi.getFlag(LIMIT_FLAG_NAME);
 		if (limit !== undefined && parseTokenLimit(limit) === null) {
 			notify(ctx, `--${LIMIT_FLAG_NAME} must be a token count like 400000 or 400k; using ${formatInt(DEFAULT_CONTEXT_LIMIT)}.`, "warning");
@@ -581,7 +594,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_tree", async (_event, ctx: ExtensionContext) => {
-		syncStateFromBranch(ctx);
+		const state = syncStateFromBranch(ctx);
+		if (thinByDefault && !state) enableThin(ctx, false);
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -643,7 +657,7 @@ export default function (pi: ExtensionAPI) {
 
 		setThinStatus(ctx, "thin compacting…");
 		try {
-			const compaction = await buildCompaction(ctx, event.context.contextEntries);
+			const compaction = await buildCompaction(ctx, event.context.contextEntries, host);
 			if (!compaction) return undefined;
 			notify(ctx, `Thin mode summarized older messages at ${formatInt(tokens)} tokens. The full text stays searchable.`);
 			return { entries: [...event.entries, compaction] };

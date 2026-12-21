@@ -1,16 +1,17 @@
 # pi-thin
 
-An extension for the [Pi](https://github.com/earendil-works/pi) coding agent that takes most of the harness away: a short prompt, `bash` as the only working tool, and full-text search over every past session, so the model can look things up instead of being told.
+A coding agent with most of the harness taken away: a short prompt, `bash` as the only working tool, and full-text search over every past session, so the model can look things up instead of being told. It is built on [Pi](https://github.com/earendil-works/pi) and runs as its own command or as a Pi extension.
 
 ```bash
-pi -e git:github.com/plicara/pi-thin --thin
+npm install -g git+https://github.com/plicara/pi-thin.git
+pi-thin
 ```
 
-**v0.1.0 — verified against Pi 1.10.0 / Node 26.15.1.** An experiment: it runs correctly, but there is no evidence yet that it works better than default Pi.
+**v0.2.0 — verified against Pi 1.10.0 / Node 26.15.1.** An experiment: it runs correctly, but there is no evidence yet that it works better than default Pi.
 
 ## What it does
 
-Opt-in **thin mode** for a Pi session:
+**Thin mode** is on by default in the `pi-thin` command and opt-in when used as an extension:
 
 | Piece | Thin mode behavior |
 | --- | --- |
@@ -21,9 +22,29 @@ Opt-in **thin mode** for a Pi session:
 | Memory | Read-only search over **all** raw Pi session JSONL files (SQLite FTS5). No write-time extraction, no auto-summaries, no memory daemon. Raw session files are never modified. |
 | Meter | `context_status` reports context tokens/window/percent, cumulative input/output/cache/cost, assistant message count, elapsed, model, session id, and cwd. The footer shows usage against the limit after each turn, such as `thin 120k/400k`. |
 | Authority gate | In thin mode, destructive bash commands and writes to protected paths require `ctx.ui.confirm()`; without a UI they are blocked. Advisory pattern matching — **not a sandbox**. |
-| Persistence | Thin on/off state and the prior tool list are stored as a `pi-thin-mode` custom session entry; `/resume`, reload and `/tree` navigation follow the state recorded on the active branch, for tools, prompt and status together. `--thin` starts thin in a new session; without it, `/new` starts in normal mode. |
+| Persistence | Thin on/off state and the prior tool list are stored as a `pi-thin-mode` custom session entry; `/resume`, reload and `/tree` navigation follow the state recorded on the active branch, for tools, prompt and status together. As an extension, new sessions are normal unless Pi was started with `--thin`; in the `pi-thin` command they are thin. |
 
 ## Install
+
+### As its own command
+
+`pi-thin` brings its own pinned copy of Pi (about 165 MB) and keeps settings, logins and sessions in `~/.pi-thin/agent`. It never uses `~/.pi/agent`, so an existing Pi setup is left alone. Run `/login` on first use.
+
+| To | Run |
+| --- | --- |
+| Install or update, Pi included | `npm install -g git+https://github.com/plicara/pi-thin.git` |
+| Update installed extensions | `pi-thin update --extensions` |
+| Use another folder | `PI_THIN_DIR=/some/folder pi-thin` |
+| Remove it | `npm rm -g pi-thin`, then delete `~/.pi-thin` |
+
+It takes the same options and subcommands as `pi`. A few things to know:
+
+- npm may warn that an install script of `protobufjs` was skipped. pi-thin works without it.
+- Some screens still say "pi". That name comes from Pi's own package.
+- Personal instructions go in `~/.pi-thin/agent/AGENTS.md`. A trusted project's `.pi/` folder and skills in `~/.agents/skills` are shared with Pi.
+- Running `pi` from inside a pi-thin session uses pi-thin's folder, because Pi passes its folder on to the processes it starts.
+
+### As a Pi extension
 
 | To | Run |
 | --- | --- |
@@ -35,7 +56,17 @@ Opt-in **thin mode** for a Pi session:
 
 Installing adds the package to `~/.pi/agent/settings.json`. Pi still starts in normal mode; thin mode comes on with `/thin on` or `--thin`. Extensions run with your permissions, so review the code first.
 
-**Privacy:** in thin mode the model can search all your past Pi sessions, from every project. Whatever it finds is sent to the provider of the model you are using.
+With a prompt on the command line, put `--thin` before another option (`pi --thin -p "…"`) or end the options with `--`. Pi reads the word after an extension flag as its value, so `pi -p --thin "…"` drops the prompt and exits without an error.
+
+### Searching other sessions
+
+`log_search` covers the sessions in its own folder. To include others, such as those from normal Pi, add this to `~/.pi-thin/agent/settings.json`. They are only read, and the index stays in pi-thin's folder.
+
+```json
+{ "thin": { "extraSessionDirs": ["~/.pi/agent/sessions"] } }
+```
+
+**Privacy:** in thin mode the model can search all past sessions it has access to, from every project. Whatever it finds is sent to the provider of the model you are using.
 
 With a prompt on the command line, put `--thin` before another option (`pi --thin -p "…"`) or end the options with `--`. Pi reads the word after an extension flag as its value, so `pi -p --thin "…"` drops the prompt and exits without an error.
 
@@ -57,7 +88,7 @@ Once thin:
 - `log_list(limit?)` — recent indexed sessions (newest first) with name, cwd, start time, event count.
 - `context_status()` — the model-visible meter. There is deliberately no always-on injected meter line in v0 (avoids per-turn prompt/cache churn); the model calls this when it matters, and the footer shows usage after each turn.
 
-All session paths come from the current agent dir's `sessions/`, `PI_CODING_AGENT_SESSION_DIR`, the `sessionDir` setting if set, and the directory of the current session file. The index lives at `<agent dir>/thin/index.sqlite` (dir mode 0700, file 0600 where supported); delete it to rebuild from scratch. Index size is disposable; raw JSONL is source of truth.
+All session paths come from the current agent dir's `sessions/`, `PI_CODING_AGENT_SESSION_DIR`, the `sessionDir` setting if set, the directory of the current session file, and any `thin.extraSessionDirs`. The index lives at `<agent dir>/thin/index.sqlite` (dir mode 0700, file 0600 where supported); delete it to rebuild from scratch. Index size is disposable; raw JSONL is source of truth.
 
 ### Memory index details
 
@@ -96,12 +127,13 @@ Known limits: commands that write through scripts, base64, python, etc.; plain `
 
 ## Non-goals in v0
 
-No dynamic harness synthesis/evolution, no automatic memory extraction/wiki/dreaming, no transcript editing, no model-invoked compaction yet (`ctx.compact` aborts the current run; the 400k cap shows a way around that), no sandbox, no fork, no new session format, no model training. Pi's default compaction stays in place as a fallback.
+No dynamic harness synthesis/evolution, no automatic memory extraction/wiki/dreaming, no transcript editing, no model-invoked compaction yet (`ctx.compact` aborts the current run; the 400k cap shows a way around that), no sandbox, no fork (Pi is a pinned dependency), no new session format, no model training. Pi's default compaction stays in place as a fallback.
 
 ## Files
 
 ```
 pi-thin/
+  bin/pi-thin.mjs        standalone command: own folder, pinned Pi, thin by default
   src/index.ts           Pi extension entry: flags/commands, hooks, 4 tools
   src/session-index.ts   SQLite FTS5 index over Pi JSONL sessions
   src/safety.ts          command/path rules for the gate
@@ -121,7 +153,7 @@ No runtime imports from Pi host packages (only erased `import type`), so the mod
 
 ## Verification results (2026-12-21)
 
-1. **Unit/integration tests — 35/35 pass**
+1. **Unit/integration tests — 36/36 pass**
    ```bash
    node --test tests/
    ```
@@ -135,22 +167,27 @@ No runtime imports from Pi host packages (only erased `import type`), so the mod
    Verifies: extension loads in real Pi; `thin` command; `/thin status` reports off → on with active tools `bash, log_search, log_read, log_list, context_status`; `/thin off` restores `read, bash, edit, write`; `/skill:thin-test-skill` stays in `get_commands` before and after `/thin on`; RPC emits notifications/status as expected. (Expected stderr in temp agent dir: "No models available"; no model calls were made.)
 4. **`--thin` CLI flag smoke — PASS** with temp agent dir: `/thin status` immediately reports `thin mode: on` and the thin tool loadout; a real field warning about no models is expected in that temp environment.
 
-5. **End-to-end suite — 20/20 scenarios pass** (real Pi, scripted local model, temp agent dirs, no network or cost, about 5 s):
+5. **End-to-end suite — 21/21 as an extension, 25/25 as a command** (real Pi, scripted local model, temporary home folders, no cost):
    ```bash
-   node scripts/e2e.mjs            # all
+   node scripts/e2e.mjs            # the extension in the installed `pi`
+   node scripts/e2e.mjs --command  # the standalone command, packed and installed fresh
    node scripts/e2e.mjs cap gate   # only scenarios whose name contains a word
    ```
-   Checks what Pi really sends to the model: toggling, restart, new/switched/forked sessions, search filters, reading a long entry to its end, gate answers, print mode, and the context cap (mid-task, on the final answer, the 400k default, failed summary, Escape, a message sent meanwhile, resuming over the limit, alongside `/compact`). Also a damaged index and four Pi processes sharing a cold one; both failed before the fixes of 2026-12-21.
+   Checks what Pi really sends to the model: toggling, restart, new/switched/forked sessions, search filters, reading a long entry to its end, gate answers, print mode, and the context cap (mid-task, on the final answer, the 400k default, failed summary, Escape, a message sent meanwhile, resuming over the limit, alongside `/compact`). Also a damaged index and four Pi processes sharing a cold one; both failed before the fixes of 2026-12-21. For the command it also checks that nothing in the normal Pi folder changes, even with Pi's environment variables pointing there, and that `update`, `install`, `list` and `remove` act on pi-thin's own folder.
 6. **Gate against 509 real bash calls from local Pi logs** (ad hoc): 24 flagged, all forced or recursive `rm`. The first version flagged 50, including 29 "protected path" hits where nothing protected was written.
 
 7. **Real model (DeepSeek V4.1 Flash 1214), made-up session logs** (ad hoc): a small bug fix, a question answered only by older sessions, and gated commands, with and without other packages installed. `ctx.ui.confirm` was checked in the TUI both ways: yes ran the command, no blocked it.
 8. **Recovery after compaction, real model** (ad hoc, limit forced to 30k, lookalike data in other sessions): before hits were marked, 3 of 4 runs found the right value and one answered from another session. With marking and `scope: "session"`, all 3 runs that compacted were right.
 9. **Context cap, real model** (ad hoc, `--thin-context 30k`): 3 of 3 runs compacted twice mid-task, carried on, and recovered a dropped detail from the log. With thin mode off the same session was not compacted.
 10. **The 400k default, real model** (ad hoc): one session printed 24 files of random data, was compacted at about 409k in 6 s, finished the job, still knew a fact from its first message, and recovered an exact value from the third file through the log. Pi estimates new tool output at 4 characters per token, so dense data can overshoot the cap by some tens of thousands of tokens.
-11. **Memory and coding together, real model** (ad hoc): a policy agreed in one old session and replaced in a later one had to be found and implemented. 4 of 4 runs used the newer one and gave its date. One of them ran in the TUI, followed by resume, both gate answers, a compaction, Escape, `/thin off` and `/new`.
+11. **Memory and coding together, real model** (ad hoc): a policy agreed in one old session and replaced in a later one had to be found and implemented. 4 of 4 runs used the newer one and gave its date. One of them ran in the TUI, followed by resume, both gate answers, a compaction, Escape, `/thin off` and `/new`. The installed `pi-thin` command did the same task correctly in the TUI.
 
 These are small runs that show the pieces work. They say nothing yet about whether thin mode does better than default Pi; that still needs a side-by-side comparison.
 
 ## Sources
 
 `RESEARCH.md` lists the Pi 1.10.0 API contracts and file paths this build relies on.
+
+## Upgrading Pi
+
+The version is pinned in `peerDependencies`, because many Pi releases contain breaking changes. A global npm install brings that version along, while `pi install` skips it and uses the Pi that is running. To upgrade, raise the pin and run `npm test` and `npm run smoke`.

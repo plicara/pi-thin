@@ -2,21 +2,33 @@
 /**
  * End-to-end smoke suite: real Pi, scripted model. No network, no cost.
  *
- *   node scripts/e2e.mjs            run every scenario
+ *   node scripts/e2e.mjs            test the extension in the installed `pi`
+ *   node scripts/e2e.mjs --command  test the standalone command: packs this
+ *                                   project and installs it in a temporary folder
  *   node scripts/e2e.mjs cap gate   run scenarios whose name contains a word
  *
  * Each scenario gets its own agent dir, project and fake model server, and
  * checks what Pi actually sends to the model.
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const EXTENSION = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "index.ts");
+const PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const STANDALONE = process.argv.includes("--command");
+const installed = STANDALONE ? mkdtempSync(join(tmpdir(), "pi-thin-installed-")) : null;
+if (installed) {
+	const npm = (...args) => execFileSync("npm", [...args, "--no-audit", "--no-fund"], { cwd: PROJECT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+	const [{ filename }] = JSON.parse(npm("pack", "--json", "--pack-destination", installed));
+	npm("install", "-g", "--prefix", installed, join(installed, filename));
+	process.on("exit", () => rmSync(installed, { recursive: true, force: true }));
+}
+const PROGRAM = installed ? join(installed, "bin", "pi-thin") : "pi";
+const LOAD = STANDALONE ? [] : ["-ne", "-e", join(PROJECT, "src", "index.ts")];
 /** Tool names in alphabetical order; Pi may send them in any order. */
 const NORMAL = "bash,edit,read,write";
 const THIN = "bash,context_status,log_list,log_read,log_search";
@@ -72,7 +84,8 @@ async function fakeModel() {
 
 async function world({ contextWindow = 1_000_000 } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "pi-thin-e2e-"));
-	const agent = join(base, "agent");
+	const home = join(base, "home");
+	const agent = join(home, STANDALONE ? ".pi-thin" : ".pi", "agent");
 	const cwd = join(base, "project");
 	mkdirSync(join(agent, "sessions", "seed"), { recursive: true });
 	mkdirSync(cwd);
@@ -81,9 +94,9 @@ async function world({ contextWindow = 1_000_000 } = {}) {
 		join(agent, "models.json"),
 		JSON.stringify({ providers: { fake: { baseUrl: model.url, api: "openai-completions", apiKey: "x", models: [{ id: "fake", contextWindow }] } } }),
 	);
-	const env = { ...process.env, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" };
-	for (const name of ["PI_CODING_AGENT_SESSION_DIR", "PI_SESSION_FILE", "PI_SESSION_ID"]) delete env[name];
-	const common = ["--model", "fake/fake", "-ne", "-e", EXTENSION];
+	const env = { ...process.env, HOME: home, PI_OFFLINE: "1" };
+	for (const name of ["PI_CODING_AGENT_DIR", "PI_THIN_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_SESSION_FILE", "PI_SESSION_ID"]) delete env[name];
+	const common = ["--model", "fake/fake", ...LOAD];
 	const children = [];
 
 	const seed = (name, id, entries, project = "/work/old") =>
@@ -94,7 +107,7 @@ async function world({ contextWindow = 1_000_000 } = {}) {
 
 	/** Start Pi in RPC mode. */
 	const pi = async (...args) => {
-		const child = spawn("pi", ["--mode", "rpc", ...common, ...args], { cwd, env });
+		const child = spawn(PROGRAM, ["--mode", "rpc", ...common, ...args], { cwd, env });
 		children.push(child);
 		const records = [];
 		const session = { records, answer: true, dialogs: [], stderr: "" };
@@ -166,11 +179,21 @@ async function world({ contextWindow = 1_000_000 } = {}) {
 		return session;
 	};
 
+	/** Start Pi in normal mode, whatever the default is. */
+	const normalPi = async (...args) => {
+		const session = await pi(...args);
+		if (STANDALONE) await session.command("/thin off");
+		return session;
+	};
+
+	/** Run a subcommand such as `update`. */
+	const run = (...args) => execFileSync(PROGRAM, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+
 	/** Run `pi -p` to completion. */
 	const print = (args, ...steps) => {
 		model.steps.push(...steps);
 		return new Promise((done) => {
-			const child = spawn("pi", [...common, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+			const child = spawn(PROGRAM, [...common, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
 			children.push(child);
 			let out = "";
 			child.stdout.on("data", (chunk) => (out += chunk));
@@ -179,11 +202,15 @@ async function world({ contextWindow = 1_000_000 } = {}) {
 	};
 
 	return {
+		home,
 		agent,
 		cwd,
+		env,
 		model,
 		seed,
 		pi,
+		normalPi,
+		run,
 		print,
 		/** Tools and prompt of the last request, as the model saw them. */
 		seen: () => {
@@ -202,6 +229,8 @@ async function world({ contextWindow = 1_000_000 } = {}) {
 
 const THIN_VIEW = { tools: THIN, thin: true };
 const NORMAL_VIEW = { tools: NORMAL, thin: false };
+/** What a new session without flags looks like. */
+const DEFAULT_VIEW = STANDALONE ? THIN_VIEW : NORMAL_VIEW;
 const at = (day) => `2026-12-${day}T10:00:00.000Z`;
 const said = (id, role, text, day = "01") => ({ type: "message", id, parentId: null, timestamp: at(day), message: { role, content: role === "user" ? text : [{ type: "text", text }], toolName: "bash", timestamp: 1 } });
 const bash = (command, tokens) => ({ tool: "bash", args: { command }, tokens });
@@ -224,7 +253,7 @@ function assertPaired(body) {
 
 const scenarios = {
 	"toggle: on and off change what the model sees": async (w) => {
-		const pi = await w.pi();
+		const pi = await w.normalPi();
 		await pi.run("a");
 		assert.deepEqual(w.seen(), NORMAL_VIEW);
 		await pi.command("/thin on");
@@ -257,14 +286,14 @@ const scenarios = {
 	},
 
 	"sessions: new, switch and fork each get the right mode": async (w) => {
-		const pi = await w.pi();
+		const pi = await w.normalPi();
 		await pi.command("/thin on");
 		await pi.run("first question");
 		await pi.run("second question");
 		const { sessionFile } = await pi.rpc({ type: "get_state" });
 		await pi.rpc({ type: "new_session" });
 		await pi.run("in a new session");
-		assert.deepEqual(w.seen(), NORMAL_VIEW, "a new session starts from the flag");
+		assert.deepEqual(w.seen(), DEFAULT_VIEW, "a new session starts from the default");
 		await pi.rpc({ type: "switch_session", sessionPath: sessionFile });
 		await pi.run("back again");
 		assert.deepEqual(w.seen(), THIN_VIEW, "the old session is still thin");
@@ -348,6 +377,23 @@ const scenarios = {
 		for (const text of results) assert.match(text, /^Found 8 matches/);
 	},
 
+	"memory: extra session folders are searched only when set, and never changed": async (w) => {
+		const extra = join(w.home, "other-sessions");
+		mkdirSync(extra);
+		const file = join(extra, "x.jsonl");
+		writeFileSync(file, [{ type: "session", version: 3, id: "extra-session", timestamp: at("01"), cwd: "/x" }, said("x1", "user", "The wombat password policy is quarterly.")].map((entry) => JSON.stringify(entry)).join("\n"));
+		const before = [readFileSync(file, "utf8"), statSync(file).mtimeMs, readdirSync(extra)];
+		let pi = await w.pi("--thin");
+		await pi.run("find", { tool: "log_search", args: { query: "wombat" } });
+		assert.match(w.lastTool(), /No matches/);
+		await pi.stop();
+		writeFileSync(join(w.agent, "settings.json"), JSON.stringify({ thin: { extraSessionDirs: ["~/other-sessions", "~/missing", 7] } }));
+		pi = await w.pi("--thin");
+		await pi.run("find", { tool: "log_search", args: { query: "wombat" } }, { tool: "log_read", args: { session: "extra-session", entryId: "x1" } });
+		assert.match(w.lastTool(), /password policy is quarterly/);
+		assert.deepEqual([readFileSync(file, "utf8"), statSync(file).mtimeMs, readdirSync(extra)], before);
+	},
+
 	"gate: asks, obeys the answer, ignores quoted text": async (w) => {
 		const pi = await w.pi("--thin");
 		const attempt = async (command, answer) => {
@@ -429,7 +475,7 @@ const scenarios = {
 	},
 
 	"cap: thin mode off leaves the context alone": async (w) => {
-		const pi = await w.pi("--thin-context", "30k");
+		const pi = await w.normalPi("--thin-context", "30k");
 		await pi.run("a", bulk("MARKER_ONE", 5_000), bulk("MARKER_TWO", 27_000), bulk("MARKER_THREE", 25_000), { text: "ok", tokens: 500_000 });
 		assert.equal(w.model.summaries.length, 0);
 	},
@@ -533,9 +579,77 @@ const scenarios = {
 	},
 };
 
+/** Only for the standalone command. */
+const commandScenarios = {
+	"command: starts thin, and /thin off lasts for that session only": async (w) => {
+		let pi = await w.pi();
+		await pi.run("a");
+		assert.deepEqual(w.seen(), THIN_VIEW);
+		await pi.command("/thin off");
+		await pi.run("b");
+		assert.deepEqual(w.seen(), NORMAL_VIEW);
+		await pi.stop();
+		pi = await w.pi("--continue");
+		await pi.run("c");
+		assert.deepEqual(w.seen(), NORMAL_VIEW);
+		await pi.rpc({ type: "new_session" });
+		await pi.run("d");
+		assert.deepEqual(w.seen(), THIN_VIEW);
+	},
+
+	"command: never touches the normal Pi folder": async (w) => {
+		const normal = join(w.home, ".pi", "agent");
+		const theirs = join(w.home, "their-sessions");
+		mkdirSync(join(normal, "sessions"), { recursive: true });
+		mkdirSync(theirs);
+		writeFileSync(join(normal, "settings.json"), '{"defaultModel":"other","sessionDir":"~/their-sessions"}');
+		writeFileSync(join(normal, "auth.json"), '{"decoy":{"type":"api_key","key":"decoy"}}');
+		writeFileSync(join(normal, "AGENTS.md"), "NORMAL_PI_INSTRUCTIONS");
+		// Pi reads its name and folders from this package, so an inherited one would redirect everything.
+		const rebranded = join(w.home, "rebranded");
+		mkdirSync(rebranded);
+		writeFileSync(join(rebranded, "package.json"), '{"name":"x","version":"9.9.9","piConfig":{"name":"other","configDir":".other"}}');
+		// What a shell set up for normal Pi might export.
+		Object.assign(w.env, { PI_CODING_AGENT_DIR: normal, PI_CODING_AGENT_SESSION_DIR: theirs, PI_PACKAGE_DIR: rebranded });
+		const snapshot = () => [normal, theirs].flatMap((dir) => readdirSync(dir, { recursive: true }).sort().map((name) => [name, statSync(join(dir, name)).mtimeMs]));
+		const before = snapshot();
+		const pi = await w.pi();
+		await pi.run("find", { tool: "log_search", args: { query: "anything" } });
+		assert.doesNotMatch(wholeRequest(w.model.requests[0]), /NORMAL_PI_INSTRUCTIONS/);
+		await pi.stop();
+		w.run("list");
+		assert.deepEqual(snapshot(), before);
+		assert.ok(!existsSync(join(w.home, ".other")));
+		assert.ok(existsSync(join(w.agent, "thin", "index.sqlite")));
+		assert.ok(readdirSync(join(w.agent, "sessions"), { recursive: true }).filter((name) => name.endsWith(".jsonl")).length > 0);
+	},
+
+	"command: PI_THIN_DIR moves the folder": async (w) => {
+		w.env.PI_THIN_DIR = join(w.home, "moved");
+		w.run("list");
+		assert.ok(existsSync(w.env.PI_THIN_DIR));
+	},
+
+	"command: version, update and install": async (w) => {
+		assert.match(w.run("--version"), /^pi-thin \d+\.\d+\.\d+ \(Pi \d+\.\d+\.\d+\)$/m);
+		for (const args of [["update"], ["update", "--all"], ["update", "pi", "--force"], ["--agent-dir", w.agent, "update"]]) {
+			assert.match(w.run(...args), /npm install -g/, args.join(" "));
+		}
+		assert.doesNotMatch(w.run("update", "--extensions"), /npm install -g/);
+		const local = join(w.home, "my-extension");
+		mkdirSync(local);
+		writeFileSync(join(local, "index.ts"), "export default function () {}\n");
+		w.run("install", local);
+		assert.match(w.run("list"), /my-extension/);
+		w.run("remove", local);
+		assert.match(w.run("list"), /No packages/);
+	},
+};
+if (STANDALONE) Object.assign(scenarios, commandScenarios);
+
 const OPTIONS = { "cap: small models still use Pi's own compaction": { contextWindow: 100_000 } };
 
-const filters = process.argv.slice(2);
+const filters = process.argv.slice(2).filter((word) => word !== "--command");
 const chosen = Object.entries(scenarios).filter(([name]) => filters.length === 0 || filters.some((word) => name.includes(word)));
 let failed = 0;
 const queue = [...chosen];
@@ -557,5 +671,5 @@ await Promise.all(
 		}
 	}),
 );
-console.log(`\n${chosen.length - failed}/${chosen.length} scenarios passed`);
+console.log(`\n${chosen.length - failed}/${chosen.length} ${STANDALONE ? "standalone" : "extension"} scenarios passed`);
 process.exit(failed ? 1 : 0);
