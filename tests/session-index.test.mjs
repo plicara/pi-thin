@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, unlinkSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import {
 	SessionIndex,
+	isDamagedIndex,
 	parseSessionFile,
 	resolveSessionRoots,
 	SEARCH_ROLES,
@@ -314,6 +316,145 @@ test("session index: sync, search, filter, read, list, update, delete", () => {
 	}
 });
 
+function withIndex(messages, run) {
+	const base = mkdtempSync(join(tmpdir(), "pi-thin-index-"));
+	const root = join(base, "sessions");
+	mkdirSync(root, { recursive: true });
+	writeSession(join(root, "s.jsonl"), { id: "sess-one", cwd: "/work", startedAt: TS1, messages });
+	const index = new SessionIndex(join(base, "index.sqlite"));
+	try {
+		index.sync([root]);
+		run(index, root, base);
+	} finally {
+		index.close();
+		rmSync(base, { recursive: true, force: true });
+	}
+}
+
+const toolCall = (name, args) => ({ type: "toolCall", id: "tc", name, arguments: args });
+
+test("long tool calls are searchable and readable in full", () => {
+	const command = `cat > app.py <<'EOF'\n${"x = 1\n".repeat(500)}ZEBRAMARKER = 42\nEOF`;
+	const edits = [{ oldText: "a", newText: "first\nQUOKKAMARKER" }];
+	withIndex(
+		[
+			message("a1", null, "assistant", [toolCall("bash", { command })], TS1),
+			message("a2", "a1", "assistant", [toolCall("edit", { path: "a.ts", edits })], TS1),
+		],
+		(index, root) => {
+			// The marker follows a line break, so it also covers JSON-escaped newlines.
+			assert.deepEqual(index.search({ query: "ZEBRAMARKER" }).map((hit) => hit.entryId), ["a1"]);
+			assert.deepEqual(index.search({ query: "QUOKKAMARKER" }).map((hit) => hit.entryId), ["a2"]);
+			const { entries } = index.read({ session: "sess-one", entryId: "a1", roots: [root] });
+			assert.ok(entries[0].text.includes(command));
+			assert.equal(entries[0].nextOffset, null);
+		},
+	);
+});
+
+test("search does not find pi-thin's own tool traffic, but log_read still shows it", () => {
+	withIndex(
+		[
+			message("u1", null, "user", "The quokka deploy window is Tuesday at noon, after the finance batch job.", TS1),
+			message("q1", "u1", "assistant", [toolCall("log_search", { query: "quokka deploy window" })], TS1),
+			message("q2", "q1", "toolResult", [{ type: "text", text: "quokka deploy window" }], TS1, { toolName: "log_search" }),
+			message(
+				"q3",
+				"q2",
+				"assistant",
+				[{ type: "text", text: "Checking quokka notes." }, toolCall("log_read", { session: "hiddenarg" }), toolCall("bash", { command: "ls" })],
+				TS1,
+			),
+		],
+		(index, root) => {
+			assert.deepEqual(index.search({ query: "quokka deploy window" }).map((hit) => hit.entryId), ["u1"]);
+			assert.deepEqual(index.search({ query: "checking quokka" }).map((hit) => hit.entryId), ["q3"]);
+			assert.equal(index.search({ query: "hiddenarg" }).length, 0);
+			const { entries } = index.read({ session: "sess-one", entryId: "q1", roots: [root] });
+			assert.match(entries[1].text, /\[tool call\] log_search: query: quokka/);
+		},
+	);
+});
+
+test("log_read stays within Pi's output limit and long entries can be paged", () => {
+	const huge = Array.from({ length: 20_000 }, (_, i) => `line ${i} é😀`).join("\n");
+	const blankLines = "\n".repeat(5_000);
+	const entry = (id, text) => message(id, null, "toolResult", [{ type: "text", text }], TS1, { toolName: "bash" });
+	withIndex(
+		[...Array.from({ length: 11 }, (_, i) => entry(`h${i}`, huge)), entry("lines", `a${blankLines}b`)],
+		(index, root) => {
+			const read = (options) => index.read({ session: "sess-one", roots: [root], ...options }).entries;
+			for (const options of [{ entryId: "h5" }, { entryId: "h5", before: 5, after: 5 }, { entryId: "lines", before: 5 }]) {
+				const text = read(options).map((e) => e.text).join("\n");
+				assert.ok(Buffer.byteLength(text) < 48_000, `${Buffer.byteLength(text)} bytes`);
+				assert.ok(text.split("\n").length < 1_900, `${text.split("\n").length} lines`);
+			}
+
+			let joined = "";
+			let offset = 0;
+			while (offset !== null) {
+				const page = read({ entryId: "h5", offset, before: 0, after: 0 });
+				joined += page[0].text;
+				offset = page[0].nextOffset;
+			}
+			assert.equal(joined, `[tool result: bash]\n${huge}`);
+			assert.equal(read({ entryId: "h5", offset: 100 }).length, 1, "continuing skips neighbours by default");
+			assert.throws(() => read({ entryId: "h5", offset: 10_000_000 }), /past the end/);
+		},
+	);
+});
+
+test("matches deep inside a long entry are found once, with an offset log_read accepts", () => {
+	const filler = Array.from({ length: 6_000 }, (_, i) => `2026-12-08 INFO shard ${i % 64} ok`);
+	filler[5_000] = "ERROR checksum mismatch on shard 37";
+	withIndex(
+		[
+			message("r1", null, "toolResult", [{ type: "text", text: filler.join("\n") }], TS1, { toolName: "bash" }),
+			message("u1", "r1", "user", "Which shard was it?", TS1),
+		],
+		(index, root) => {
+			const [hit] = index.search({ query: "checksum mismatch" });
+			assert.equal(hit.entryId, "r1");
+			assert.ok(hit.offset > 100_000);
+			const { entries } = index.read({ session: "sess-one", entryId: "r1", offset: hit.offset, roots: [root] });
+			assert.match(entries[0].text, /checksum mismatch on shard 37/);
+			assert.deepEqual(index.search({ query: "shard", limit: 5 }).map((h) => h.entryId).sort(), ["r1", "u1"]);
+		},
+	);
+});
+
+test("search filters by local date and can sort by date", () => {
+	const at = (day, hour) => new Date(2026, 11, day, hour).toISOString();
+	const user = (id, text, ts) => message(id, null, "user", text, ts);
+	withIndex(
+		[user("d8", "plan idea", at(8, 23)), user("d9", "plan plan plan", at(9, 0)), user("d10", "plan idea again", at(10, 12))],
+		(index) => {
+			const ids = (options) => index.search({ query: "plan", ...options }).map((hit) => hit.entryId);
+			assert.deepEqual(ids({ sort: "oldest" }), ["d8", "d9", "d10"]);
+			assert.deepEqual(ids({ sort: "newest", limit: 2 }), ["d10", "d9"]);
+			assert.deepEqual(ids({ since: "2026-12-09", sort: "oldest" }), ["d9", "d10"]);
+			assert.deepEqual(ids({ until: "2026-12-09", sort: "oldest" }), ["d8", "d9"]);
+			assert.deepEqual(ids({ since: "2026-12-08", until: "2026-12-08" }), ["d8"]);
+			assert.deepEqual(ids({ query: "idea missingword", sort: "newest" }), ["d10", "d8"], "any-word fallback is sorted too");
+			assert.throws(() => ids({ since: "last week" }), /since must be a date/);
+			assert.throws(() => ids({ until: "2026-02-31" }), /until must be a date/);
+		},
+	);
+});
+
+test("an index from an older version is rebuilt", () => {
+	withIndex([message("u1", null, "user", "wombat", TS1)], (index, root, base) => {
+		index.close();
+		const db = new DatabaseSync(join(base, "index.sqlite"));
+		db.exec("DELETE FROM events_fts; PRAGMA user_version = 0;");
+		db.close();
+		assert.equal(index.sync([root]).changed, 1);
+		assert.equal(index.search({ query: "wombat" }).length, 1);
+		index.close();
+		assert.equal(index.sync([root]).changed, 0, "a current index is kept");
+	});
+});
+
 test("resolveSessionRoots includes agent, explicit, env, and current session locations", () => {
 	const base = mkdtempSync(join(tmpdir(), "pi-thin-roots-"));
 	const previous = process.env.PI_CODING_AGENT_SESSION_DIR;
@@ -333,5 +474,43 @@ test("resolveSessionRoots includes agent, explicit, env, and current session loc
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR;
 		else process.env.PI_CODING_AGENT_SESSION_DIR = previous;
 		rmSync(base, { recursive: true, force: true });
+	}
+});
+
+test("a damaged index is recognized and can be rebuilt", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-thin-damaged-"));
+	try {
+		writeSession(join(dir, "a.jsonl"), { id: "sess-a", cwd: "/w", startedAt: TS1, messages: [message("u1", null, "user", "quokka", TS1)] });
+		writeFileSync(join(dir, "index.sqlite"), "not a database ".repeat(400));
+		const index = new SessionIndex(join(dir, "index.sqlite"));
+		let error;
+		try {
+			index.sync([dir]);
+		} catch (caught) {
+			error = caught;
+		}
+		assert.ok(isDamagedIndex(error));
+		assert.ok(!isDamagedIndex(new Error("anything else")));
+		index.reset();
+		index.sync([dir]);
+		assert.equal(index.search({ query: "quokka" }).length, 1);
+		index.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a second index object reuses work already done by the first", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-thin-shared-"));
+	try {
+		writeSession(join(dir, "a.jsonl"), { id: "sess-a", cwd: "/w", startedAt: TS1, messages: [message("u1", null, "user", "quokka", TS1)] });
+		const [first, second] = [1, 2].map(() => new SessionIndex(join(dir, "index.sqlite")));
+		assert.equal(first.sync([dir]).changed, 1);
+		assert.equal(second.sync([dir]).changed, 0);
+		assert.equal(second.search({ query: "quokka" }).length, 1);
+		first.close();
+		second.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

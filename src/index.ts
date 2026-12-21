@@ -5,6 +5,7 @@
  *   short, descriptive prompt (no Pi docs/rules/skill descriptions).
  * - All-session raw-log search tools backed by disposable SQLite FTS5.
  * - context_status meter.
+ * - Compaction at 400k tokens while thin mode is on.
  * - Ask-first gate for destructive bash commands and protected paths.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -12,6 +13,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
 	SessionIndex,
+	isDamagedIndex,
 	resolveSessionRoots,
 	type ReadResult,
 	type SearchHit,
@@ -24,10 +26,13 @@ import {
 	applyThinPromptOptions,
 	findThinModeState,
 } from "./thin-mode.ts";
+import { DEFAULT_CONTEXT_LIMIT, buildCompaction, parseTokenLimit } from "./context-cap.ts";
+import { formatNow, formatWhen } from "./dates.ts";
 import { evaluateToolGate } from "./safety.ts";
-import { formatContextStatus, summarizeBranch } from "./context-meter.ts";
+import { formatContextStatus, formatInt, summarizeBranch } from "./context-meter.ts";
 
 const FLAG_NAME = "thin";
+const LIMIT_FLAG_NAME = "thin-context";
 const STATUS_KEY = "thin";
 
 const LOG_SEARCH_PARAMS = {
@@ -45,8 +50,16 @@ const LOG_SEARCH_PARAMS = {
 		},
 		scope: {
 			type: "string",
-			enum: ["all", "cwd"],
-			description: "Search all indexed Pi sessions (default) or only this working directory",
+			enum: ["all", "cwd", "session"],
+			description:
+				"all: every Pi session (default). cwd: sessions in this working directory. session: only this conversation, including parts compacted out of your context",
+		},
+		since: { type: "string", description: "Only entries on or after this local date, YYYY-MM-DD" },
+		until: { type: "string", description: "Only entries on or before this local date, YYYY-MM-DD" },
+		sort: {
+			type: "string",
+			enum: ["relevance", "oldest", "newest"],
+			description: "Order of hits (default relevance). oldest shows when something first came up",
 		},
 		role: {
 			type: "string",
@@ -80,6 +93,11 @@ const LOG_READ_PARAMS = {
 			minimum: 0,
 			maximum: 5,
 			description: "Neighbouring entries to include after (default 1, max 5)",
+		},
+		offset: {
+			type: "integer",
+			minimum: 0,
+			description: "Character offset into the entry, to continue one that was cut short",
 		},
 	},
 	required: ["session", "entryId"],
@@ -149,6 +167,25 @@ function safeSessionId(ctx: ExtensionContext): string | null {
 	}
 }
 
+/**
+ * Entries of this session the model can already see. Without this the user's
+ * own question matches every word of a query and hides the older answers.
+ * Entries that compaction dropped from context stay searchable.
+ */
+function entriesInContext(ctx: ExtensionContext): { sessionId: string; entryIds: string[] } | undefined {
+	const sessionId = safeSessionId(ctx);
+	if (!sessionId) return undefined;
+	try {
+		const branch = ctx.sessionManager.getBranch() as unknown as Array<Record<string, unknown>>;
+		const compaction = branch.findLastIndex((entry) => entry.type === "compaction");
+		const firstKept = branch.findIndex((entry) => entry.id === branch[compaction]?.firstKeptEntryId);
+		const start = compaction < 0 ? 0 : firstKept >= 0 ? firstKept : compaction;
+		return { sessionId, entryIds: branch.slice(start).map((entry) => String(entry.id)) };
+	} catch {
+		return undefined;
+	}
+}
+
 function getSessionRoots(pi: ExtensionAPI, ctx: ExtensionContext): string[] {
 	let settingsSessionDir: string | undefined;
 	try {
@@ -177,46 +214,62 @@ function getSessionRoots(pi: ExtensionAPI, ctx: ExtensionContext): string[] {
 	return [...new Set(roots)];
 }
 
-function formatSearchHits(hits: SearchHit[], scope: "all" | "cwd"): string {
+type SearchScope = "all" | "cwd" | "session";
+
+const thisSession = (sessionId: string, current: string | null) => (sessionId === current ? " (THIS conversation)" : "");
+
+function formatSearchHits(hits: SearchHit[], scope: SearchScope, current: string | null): string {
 	if (hits.length === 0) {
-		return `No matches found in ${scope === "cwd" ? "this working directory's indexed sessions" : "indexed sessions"}. Try fewer or different words.`;
+		const where = {
+			all: "indexed sessions",
+			cwd: "this working directory's indexed sessions",
+			session: "the parts of this conversation that are no longer in your context",
+		}[scope];
+		return `No matches found in ${where}. Now: ${formatNow()}. Try fewer or different words${scope === "all" ? "" : ', or scope "all"'}, and check any dates.`;
 	}
-	const lines = [`Found ${hits.length} match${hits.length === 1 ? "" : "es"} in raw session history:`];
+	const lines = [
+		`Found ${hits.length} match${hits.length === 1 ? "" : "es"} in raw session history. Now: ${formatNow()}.`,
+	];
 	hits.forEach((hit, index) => {
 		const sessionName = hit.sessionName ? `"${hit.sessionName}"` : "(unnamed)";
 		lines.push(
-			`${index + 1}. [${hit.role}] session ${hit.sessionId} ${sessionName} · cwd ${hit.cwd || "unknown"} · ${hit.ts || "unknown time"}`,
+			`${index + 1}. [${hit.role}] ${formatWhen(hit.ts)} · session ${hit.sessionId}${thisSession(hit.sessionId, current)} ${sessionName} · cwd ${hit.cwd || "unknown"}`,
 			`   entry ${hit.entryId} · kind ${hit.kind}`,
 			`   ${hit.snippet}`,
-			`   read: log_read(session="${hit.sessionId}", entryId="${hit.entryId}")`,
+			`   read: log_read(session="${hit.sessionId}", entryId="${hit.entryId}"${hit.offset > 0 ? `, offset=${hit.offset}` : ""})`,
 		);
 	});
 	return lines.join("\n");
 }
 
-function formatRead(result: ReadResult): string {
+function formatRead(result: ReadResult, current: string | null): string {
 	const name = result.sessionName ? `"${result.sessionName}"` : "(unnamed)";
 	const lines = [
-		`Session ${result.sessionId} ${name} · cwd ${result.cwd || "unknown"} · around entry ${result.requestedEntryId}:`,
+		`Session ${result.sessionId}${thisSession(result.sessionId, current)} ${name} · cwd ${result.cwd || "unknown"} · around entry ${result.requestedEntryId}:`,
 	];
 	for (const entry of result.entries) {
 		const marker = entry.id === result.requestedEntryId ? "→" : " ";
 		lines.push(
 			"",
-			`${marker} ${entry.id} [${entry.type} · ${entry.role}/${entry.kind}] ${entry.timestamp || "unknown time"}`,
+			`${marker} ${entry.id} [${entry.type} · ${entry.role}/${entry.kind}] ${formatWhen(entry.timestamp)}`,
 			entry.text,
 		);
+		if (entry.nextOffset !== null) {
+			lines.push(
+				`…[chars ${entry.offset}-${entry.nextOffset} of ${entry.totalChars}; continue: log_read(session="${result.sessionId}", entryId="${entry.id}", offset=${entry.nextOffset})]`,
+			);
+		}
 	}
 	return lines.join("\n");
 }
 
-function formatSessionList(sessions: SessionSummary[]): string {
+function formatSessionList(sessions: SessionSummary[], current: string | null): string {
 	if (sessions.length === 0) return "No indexed sessions yet.";
-	const lines = ["Indexed raw Pi sessions (newest first):"];
+	const lines = [`Indexed raw Pi sessions (newest first). Now: ${formatNow()}.`];
 	for (const session of sessions) {
 		const name = session.name ? `"${session.name}"` : "(unnamed)";
 		lines.push(
-			`- ${session.sessionId} ${name} · cwd ${session.cwd || "unknown"} · started ${session.startedAt || "unknown"} · ${session.eventCount} events`,
+			`- ${session.sessionId}${thisSession(session.sessionId, current)} ${name} · cwd ${session.cwd || "unknown"} · started ${formatWhen(session.startedAt)} · ${session.eventCount} events`,
 		);
 	}
 	return lines.join("\n");
@@ -238,11 +291,21 @@ export default function (pi: ExtensionAPI) {
 		return index;
 	};
 
-	const syncedIndex = (ctx: ExtensionContext) => {
+	/** Run a query on an up-to-date index. A damaged index is thrown away and rebuilt once. */
+	const queryIndex = <T>(ctx: ExtensionContext, query: (idx: SessionIndex, roots: string[]) => T): T => {
 		const idx = indexFor();
 		const roots = getSessionRoots(pi, ctx);
-		idx.sync(roots);
-		return { idx, roots };
+		const attempt = () => {
+			idx.sync(roots);
+			return query(idx, roots);
+		};
+		try {
+			return attempt();
+		} catch (error) {
+			if (!isDamagedIndex(error)) throw error;
+			idx.reset();
+			return attempt();
+		}
 	};
 
 	const setThinStatus = (ctx: ExtensionContext, text: string) => {
@@ -277,7 +340,7 @@ export default function (pi: ExtensionAPI) {
 			pi.appendEntry(THIN_MODE_CUSTOM_TYPE, { enabled: true, savedTools });
 		}
 		pi.setActiveTools(thinToolNames());
-		setThinStatus(ctx, "on");
+		setThinStatus(ctx, "thin on");
 		notify(ctx, "Thin mode on: bash only + log_search/log_read/log_list + context_status.");
 	};
 
@@ -290,7 +353,12 @@ export default function (pi: ExtensionAPI) {
 		notify(ctx, `Thin mode off. Restored tools: ${restore.join(", ")}.`);
 	};
 
-	const restoreStateFromBranch = (ctx: ExtensionContext) => {
+	/**
+	 * Take thin state from the active branch and make tools and status match it.
+	 * Pi restores the loadout of the branch's last run, which can disagree: thin
+	 * mode may have been toggled after that run, or before any run recorded one.
+	 */
+	const syncStateFromBranch = (ctx: ExtensionContext) => {
 		let branch: unknown = [];
 		try {
 			branch = ctx.sessionManager.getBranch();
@@ -298,12 +366,20 @@ export default function (pi: ExtensionAPI) {
 			branch = [];
 		}
 		const state = findThinModeState(branch);
-		if (state) {
-			enabled = state.enabled;
-			savedTools = state.savedTools;
-		} else {
-			enabled = false;
-			savedTools = undefined;
+		const previouslySaved = savedTools;
+		enabled = state?.enabled ?? false;
+		savedTools = state?.savedTools;
+		if (enabled) {
+			pi.setActiveTools(thinToolNames());
+			setThinStatus(ctx, "thin on");
+			return;
+		}
+		clearThinStatus(ctx);
+		const active = pi.getActiveTools();
+		const hasThinLoadout = active.length === THIN_TOOL_NAMES.length && THIN_TOOL_NAMES.every((name) => active.includes(name));
+		if (hasThinLoadout) {
+			const restore = [savedTools, previouslySaved].find((tools) => tools && tools.length > 0);
+			pi.setActiveTools([...(restore ?? PI_DEFAULT_TOOLS)]);
 		}
 	};
 
@@ -312,6 +388,13 @@ export default function (pi: ExtensionAPI) {
 		type: "boolean",
 		default: false,
 	});
+
+	pi.registerFlag(LIMIT_FLAG_NAME, {
+		description: "Thin mode: compact when the context passes this many tokens (default 400k)",
+		type: "string",
+	});
+
+	const contextLimit = (): number => parseTokenLimit(pi.getFlag(LIMIT_FLAG_NAME)) ?? DEFAULT_CONTEXT_LIMIT;
 
 	pi.registerCommand("thin", {
 		description: "Toggle thin mode: /thin [on|off|status]",
@@ -369,20 +452,36 @@ export default function (pi: ExtensionAPI) {
 		name: "log_search",
 		label: "Search Session Log",
 		description:
-			"Search your raw Pi session history (all indexed sessions, read-only) with full-text search. Returns ranked snippets with session and entry ids; use log_read to read an entry.",
+			"Search your raw Pi session history (all indexed sessions, read-only) with full-text search. Leaves out what is already in your context. Hits show their date and whether they come from this conversation; similar sessions can hold different values, so for something said earlier here use scope \"session\". Returns ranked snippets with session and entry ids; use log_read to read an entry.",
 		promptSnippet: "search raw Pi session history",
 		parameters: LOG_SEARCH_PARAMS,
 		defaultActive: false,
 		async execute(_toolCallId, params: any, _signal, _onUpdate, ctx: ExtensionContext) {
 			const query = typeof params?.query === "string" ? params.query : "";
 			if (!query.trim()) throw new Error("log_search requires a non-empty query");
-			const scope = params?.scope === "cwd" ? "cwd" : "all";
+			const scope: SearchScope = params?.scope === "cwd" || params?.scope === "session" ? params.scope : "all";
+			const sort = params?.sort === "oldest" || params?.sort === "newest" ? params.sort : "relevance";
+			const since = typeof params?.since === "string" ? params.since : undefined;
+			const until = typeof params?.until === "string" ? params.until : undefined;
+			const current = safeSessionId(ctx);
 			const limit = typeof params?.limit === "number" ? params.limit : undefined;
 			const role = typeof params?.role === "string" ? params.role : undefined;
-			const { idx } = syncedIndex(ctx);
-			const hits = idx.search({ query, limit, scope, cwd: safeCwd(ctx), role });
+			const hits = queryIndex(ctx, (idx) =>
+				idx.search({
+					query,
+					limit,
+					scope,
+					cwd: safeCwd(ctx),
+					sessionId: current ?? undefined,
+					role,
+					since,
+					until,
+					sort,
+					exclude: entriesInContext(ctx),
+				}),
+			);
 			return {
-				content: [{ type: "text" as const, text: formatSearchHits(hits, scope) }],
+				content: [{ type: "text" as const, text: formatSearchHits(hits, scope, current) }],
 				details: { hits, query, scope },
 			};
 		},
@@ -392,7 +491,7 @@ export default function (pi: ExtensionAPI) {
 		name: "log_read",
 		label: "Read Session Entry",
 		description:
-			"Read a raw entry and nearby entries from a Pi session log, using the session id and entry id from log_search or log_list.",
+			"Read a raw entry and nearby entries from a Pi session log, using the session id and entry id from log_search or log_list. Output is limited to about 50 KB; long entries say how to continue with offset.",
 		promptSnippet: "read raw session entries by id",
 		parameters: LOG_READ_PARAMS,
 		defaultActive: false,
@@ -403,10 +502,10 @@ export default function (pi: ExtensionAPI) {
 			if (!entryId) throw new Error("log_read requires an entryId");
 			const before = typeof params?.before === "number" ? params.before : undefined;
 			const after = typeof params?.after === "number" ? params.after : undefined;
-			const { idx, roots } = syncedIndex(ctx);
-			const result = idx.read({ session, entryId, before, after, roots });
+			const offset = typeof params?.offset === "number" ? params.offset : undefined;
+			const result = queryIndex(ctx, (idx, roots) => idx.read({ session, entryId, before, after, offset, roots }));
 			return {
-				content: [{ type: "text" as const, text: formatRead(result) }],
+				content: [{ type: "text" as const, text: formatRead(result, safeSessionId(ctx)) }],
 				details: { result },
 			};
 		},
@@ -421,10 +520,9 @@ export default function (pi: ExtensionAPI) {
 		defaultActive: false,
 		async execute(_toolCallId, params: any, _signal, _onUpdate, ctx: ExtensionContext) {
 			const limit = typeof params?.limit === "number" ? params.limit : undefined;
-			const { idx } = syncedIndex(ctx);
-			const sessions = idx.list(limit);
+			const sessions = queryIndex(ctx, (idx) => idx.list(limit));
 			return {
-				content: [{ type: "text" as const, text: formatSessionList(sessions) }],
+				content: [{ type: "text" as const, text: formatSessionList(sessions, safeSessionId(ctx)) }],
 				details: { sessions },
 			};
 		},
@@ -434,7 +532,7 @@ export default function (pi: ExtensionAPI) {
 		name: "context_status",
 		label: "Context Status",
 		description:
-			"Show current context token usage, window size and percent, cumulative input/output/cache tokens and cost, elapsed time, model, and session id.",
+			"Show the current date and time, context token usage, window size and percent, cumulative input/output/cache tokens and cost, elapsed time, model, and session id.",
 		promptSnippet: "show context size, tokens, cost, and elapsed time",
 		parameters: CONTEXT_STATUS_PARAMS,
 		defaultActive: false,
@@ -453,13 +551,13 @@ export default function (pi: ExtensionAPI) {
 			}
 			const totals = summarizeBranch(branch);
 			const modelLabel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null;
-			const text = formatContextStatus({
+			const text = `Now: ${formatNow()}\n${formatContextStatus({
 				usage: usage as any,
 				totals,
 				modelLabel,
 				sessionId: safeSessionId(ctx),
 				cwd: safeCwd(ctx),
-			});
+			})}${enabled ? `\nOlder messages are summarized above ${formatInt(contextLimit())} tokens; the log keeps them.` : ""}`;
 			return {
 				content: [{ type: "text" as const, text }],
 				details: {
@@ -474,17 +572,16 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx: ExtensionContext) => {
-		restoreStateFromBranch(ctx);
-		if (enabled) {
-			pi.setActiveTools(thinToolNames());
-			setThinStatus(ctx, "on");
-			return;
+		syncStateFromBranch(ctx);
+		if (!enabled && pi.getFlag(FLAG_NAME) === true) enableThin(ctx, true);
+		const limit = pi.getFlag(LIMIT_FLAG_NAME);
+		if (limit !== undefined && parseTokenLimit(limit) === null) {
+			notify(ctx, `--${LIMIT_FLAG_NAME} must be a token count like 400000 or 400k; using ${formatInt(DEFAULT_CONTEXT_LIMIT)}.`, "warning");
 		}
-		if (pi.getFlag(FLAG_NAME) === true) {
-			enableThin(ctx, true);
-			return;
-		}
-		clearThinStatus(ctx);
+	});
+
+	pi.on("session_tree", async (_event, ctx: ExtensionContext) => {
+		syncStateFromBranch(ctx);
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -495,9 +592,16 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event) => {
 		if (!enabled) return;
-		applyThinPromptOptions(
-			event.systemPromptOptions as unknown as Record<string, unknown>,
-		);
+		const options = event.systemPromptOptions as unknown as Record<string, unknown>;
+		// Other packages activate their tools after session_start, some before every
+		// run. Take them out again, and remember them for /thin off.
+		const extras = pi.getActiveTools().filter((name) => !thinToolNames().includes(name));
+		if (extras.length > 0) {
+			savedTools = [...new Set([...(savedTools ?? PI_DEFAULT_TOOLS), ...extras])];
+			pi.setActiveTools(thinToolNames());
+		}
+		options.selectedTools = pi.getActiveTools();
+		applyThinPromptOptions(options);
 	});
 
 	pi.on("tool_call", async (event: any, ctx: ExtensionContext) => {
@@ -524,14 +628,31 @@ export default function (pi: ExtensionAPI) {
 		return undefined;
 	});
 
-	pi.on("turn_end", async (_event, ctx: ExtensionContext) => {
-		if (!enabled) return;
+	pi.on("turn_end", async (event, ctx: ExtensionContext) => {
+		if (!enabled) return undefined;
+		let tokens: number | null = null;
 		try {
-			const usage = ctx.getContextUsage();
-			const percent = usage && typeof usage.percent === "number" ? `${Math.round(usage.percent)}%` : "";
-			if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, percent ? `thin ${percent}` : "thin on");
+			tokens = ctx.getContextUsage()?.tokens ?? null;
 		} catch {
-			// Status is best-effort.
+			// Unknown usage: leave the context alone.
+		}
+		const limit = contextLimit();
+		setThinStatus(ctx, tokens === null ? "thin on" : `thin ${Math.round(tokens / 1000)}k/${Math.round(limit / 1000)}k`);
+		if (tokens === null || tokens <= limit || event.outcome !== "completed") return undefined;
+		if (event.entries.some((entry) => entry.type === "compaction")) return undefined;
+
+		setThinStatus(ctx, "thin compacting…");
+		try {
+			const compaction = await buildCompaction(ctx, event.context.contextEntries);
+			if (!compaction) return undefined;
+			notify(ctx, `Thin mode summarized older messages at ${formatInt(tokens)} tokens. The full text stays searchable.`);
+			return { entries: [...event.entries, compaction] };
+		} catch (error) {
+			// Not fatal: the next turn tries again, and Pi still compacts near the full window.
+			if (!ctx.signal?.aborted) notify(ctx, `Thin mode could not compact: ${(error as Error).message}`, "warning");
+			return undefined;
+		} finally {
+			setThinStatus(ctx, "thin on");
 		}
 	});
 }

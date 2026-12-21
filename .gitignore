@@ -1,0 +1,12 @@
+# Dependencies and local indexes
+node_modules/
+*.sqlite
+*.sqlite-*
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.pem
+credentials.json
+auth.json

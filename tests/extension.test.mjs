@@ -81,7 +81,7 @@ function makeFixture(base) {
 	return { agentDir, roots, sessionFile };
 }
 
-function makeMockPi({ flag = false, settings = {}, active = ["read", "bash", "edit", "write"] } = {}) {
+function makeMockPi({ flag = false, limit, settings = {}, active = ["read", "bash", "edit", "write"] } = {}) {
 	const handlers = new Map();
 	const tools = new Map();
 	const commands = new Map();
@@ -105,7 +105,7 @@ function makeMockPi({ flag = false, settings = {}, active = ["read", "bash", "ed
 			flags.set(name, def);
 		},
 		getFlag(name) {
-			return name === "thin" ? flag : undefined;
+			return { thin: flag, "thin-context": limit }[name];
 		},
 		getSettings() {
 			return settings;
@@ -318,6 +318,7 @@ test("pi-thin extension: toggle, prompt thinning, memory tools, meter, gate, res
 		});
 		const meter = await pi._tools.get("context_status").execute("c5", {}, undefined, undefined, ctx);
 		assert.match(meter.content[0].text, /Context: 5,000 \/ 100,000 tokens \(5\.0%\)/);
+		assert.match(meter.content[0].text, /^Now: \w{3} \d{4}-\d\d-\d\d/);
 		assert.match(meter.content[0].text, /\$0\.0123/);
 		assert.match(meter.content[0].text, /test-provider\/test-model/);
 		assert.match(meter.content[0].text, /session: test-session/);
@@ -426,7 +427,7 @@ test("pi-thin session_start restores persisted enabled state and --thin enables 
 		await fire(pi, "session_start", { reason: "resume" }, ctx);
 		assert.deepEqual(pi.getActiveTools(), ["bash", ...THIN_TOOL_NAMES.slice(1)]);
 		// Status is set to on.
-		assert.ok(ctx._statuses.some((s) => s.key === "thin" && s.value === "on"));
+		assert.ok(ctx._statuses.some((s) => s.key === "thin" && s.value === "thin on"));
 		await pi._commands.get("thin").handler("off", ctx);
 		assert.deepEqual(pi.getActiveTools(), ["read", "bash", "edit", "write"]);
 
@@ -445,4 +446,116 @@ test("pi-thin session_start restores persisted enabled state and --thin enables 
 		else process.env.PI_CODING_AGENT_DIR = prevAgent;
 		rmSync(base, { recursive: true, force: true });
 	}
+});
+
+test("pi-thin follows the branch on /tree navigation and resume", async () => {
+	const DEFAULTS = ["read", "bash", "edit", "write"];
+	const THIN = [...THIN_TOOL_NAMES];
+	const entry = (enabled, savedTools) => ({
+		type: "custom",
+		customType: THIN_MODE_CUSTOM_TYPE,
+		data: { enabled, savedTools },
+	});
+	// `restored` is the loadout Pi puts back from the target branch before it emits the event.
+	const cases = [
+		{ name: "to a branch from before thin mode", from: [entry(true, ["read", "bash"])], to: [], restored: DEFAULTS, expected: DEFAULTS },
+		{ name: "same, but no run recorded a loadout", from: [entry(true, ["read", "bash"])], to: [], restored: THIN, expected: ["read", "bash"] },
+		{ name: "to a thin branch", from: [], to: [entry(true, DEFAULTS)], restored: DEFAULTS, expected: THIN },
+		{
+			name: "to a branch turned off after its last thin run",
+			from: [entry(true, DEFAULTS)],
+			to: [entry(true, ["read", "bash"]), entry(false, ["read", "bash"])],
+			restored: THIN,
+			expected: ["read", "bash"],
+		},
+	];
+	for (const { name, from, to, restored, expected } of cases) {
+		for (const event of ["session_tree", "session_start"]) {
+			const pi = makeMockPi();
+			thinExtension(pi);
+			const ctx = makeCtx(pi, { sessionFile: "/nonexistent/s.jsonl" });
+			if (event === "session_tree") {
+				pi._branch.push(...from);
+				await fire(pi, "session_start", { reason: "startup" }, ctx);
+			} else if (to.length === 0) {
+				continue; // A resumed session without thin entries has nothing to restore.
+			}
+			pi._branch.length = 0;
+			pi._branch.push(...to);
+			pi.setActiveTools(restored);
+			await fire(pi, event, { type: event }, ctx);
+			assert.deepEqual(pi.getActiveTools(), expected, `${event}: ${name}`);
+
+			const thin = expected === THIN;
+			const options = makePromptOptions(pi.getActiveTools(), { customPrompt: "KEEP" });
+			await fire(pi, "before_agent_start", { systemPromptOptions: options }, ctx);
+			assert.equal(options.customPrompt !== "KEEP", thin, `${event}: ${name}: prompt matches the tools`);
+			assert.equal(ctx._statuses.at(-1).value, thin ? "thin on" : undefined, `${event}: ${name}: status`);
+			assert.equal(pi._branch.length, to.length, "navigation must not append entries");
+		}
+	}
+});
+
+test("log_search skips entries in context but finds compacted ones", async () => {
+	const base = mkdtempSync(join(tmpdir(), "pi-thin-context-"));
+	const prevAgent = process.env.PI_CODING_AGENT_DIR;
+	try {
+		process.env.PI_CODING_AGENT_DIR = join(base, "agent");
+		const dir = join(base, "agent", "sessions");
+		mkdirSync(dir, { recursive: true });
+		const user = (id, content) => ({ type: "message", id, parentId: null, timestamp: T0, message: { role: "user", content } });
+		const write = (id, entries) =>
+			writeFileSync(join(dir, `${id}.jsonl`), [{ type: "session", id, timestamp: T0, cwd: "/w" }, ...entries].map(line).join("\n"));
+		const current = [user("c1", "early quokka note"), user("c2", "what were the quokka retry settings?")];
+		write("older", [user("o1", "quokka retry count is 7")]);
+		write("test-session", current);
+
+		const pi = makeMockPi();
+		thinExtension(pi);
+		const ctx = makeCtx(pi, { sessionFile: join(dir, "test-session.jsonl") });
+		pi._branch.push(...current);
+		const search = async (query) =>
+			(await pi._tools.get("log_search").execute("s", { query }, undefined, undefined, ctx)).details.hits.map((hit) => hit.entryId);
+
+		// "settings" is only in the question itself, so this also needs the any-word fallback.
+		assert.deepEqual(await search("quokka retry settings"), ["o1"]);
+		pi._branch.push({ type: "compaction", id: "k1", summary: "…", firstKeptEntryId: "c2" });
+		assert.deepEqual((await search("quokka")).sort(), ["c1", "o1"]);
+
+		// The current conversation is labelled and can be searched on its own.
+		const run = async (params) =>
+			(await pi._tools.get("log_search").execute("s", { query: "quokka", ...params }, undefined, undefined, ctx)).content[0].text;
+		const all = await run({});
+		assert.match(all, /session test-session \(THIS conversation\)/);
+		assert.doesNotMatch(all, /session older \(THIS/);
+		assert.match(all, /2026-12-20 \d\d:\d\d/);
+		const own = await run({ scope: "session" });
+		assert.match(own, /entry c1/);
+		assert.doesNotMatch(own, /session older/);
+		assert.match(await run({ until: "2020-01-01" }), /No matches found.*Now: \w{3} \d{4}-\d\d-\d\d/);
+		await fire(pi, "session_shutdown", {}, ctx);
+	} finally {
+		if (prevAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prevAgent;
+		rmSync(base, { recursive: true, force: true });
+	}
+});
+
+test("tools other packages activate after /thin on are removed before each run and restored by /thin off", async () => {
+	const pi = makeMockPi();
+	thinExtension(pi);
+	pi.registerTool({ name: "web_search" });
+	const ctx = makeCtx(pi, { sessionFile: "/nonexistent/s.jsonl" });
+	await fire(pi, "session_start", { reason: "startup" }, ctx);
+	await pi._commands.get("thin").handler("on", ctx);
+	for (let run = 0; run < 2; run += 1) {
+		pi.setActiveTools([...pi.getActiveTools(), "web_search"]);
+		const options = makePromptOptions(pi.getActiveTools());
+		await fire(pi, "before_agent_start", { systemPromptOptions: options }, ctx);
+		assert.deepEqual(pi.getActiveTools(), [...THIN_TOOL_NAMES]);
+		assert.deepEqual(options.selectedTools, [...THIN_TOOL_NAMES]);
+		assert.doesNotMatch(options.customPrompt, /web_search/);
+	}
+	await pi._commands.get("thin").handler("off", ctx);
+	assert.deepEqual(pi.getActiveTools(), ["read", "bash", "edit", "write", "web_search"]);
 });

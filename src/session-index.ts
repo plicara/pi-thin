@@ -12,6 +12,7 @@ import {
 	readFileSync,
 	readdirSync,
 	realpathSync,
+	rmSync,
 	statSync,
 } from "node:fs";
 import { basename, dirname, resolve, sep } from "node:path";
@@ -20,10 +21,29 @@ import { DatabaseSync } from "node:sqlite";
 export const SEARCH_ROLES = ["user", "assistant", "tool", "summary", "custom"] as const;
 export type SearchRole = (typeof SEARCH_ROLES)[number];
 
-export const MAX_INDEXED_EVENT_CHARS = 50_000;
-const MAX_READ_ENTRY_CHARS = 40_000;
+/** Long entries are indexed in chunks, so a hit can say where in the entry it is. */
+export const INDEX_CHUNK_CHARS = 8_000;
+/** Bump when extraction changes, so an index built by older code is rebuilt. */
+const INDEX_VERSION = 3;
+/**
+ * log_read stays under Pi's 50 KB / 2000-line tool output limit: the requested
+ * entry gets most of it and the neighbours share the rest.
+ */
+const READ_TARGET_BYTES = 34_000;
+const READ_TARGET_LINES = 1_400;
+const READ_NEIGHBOUR_BYTES = 12_000;
+const READ_NEIGHBOUR_LINES = 400;
+/**
+ * pi-thin's own tools are left out of the index. Pi saves a tool call before
+ * running it, so log_search would otherwise rank its own query first.
+ */
+const UNINDEXED_TOOLS = new Set(["log_search", "log_read", "log_list", "context_status"]);
+/** Long enough for another process to finish building a large index. */
+const LOCK_WAIT_MS = 20_000;
 const DEFAULT_SEARCH_LIMIT = 8;
 const MAX_SEARCH_LIMIT = 25;
+/** Rows fetched per requested hit, to leave room for several chunks of one entry. */
+const MAX_CHUNKS_PER_HIT = 20;
 
 const ROLE_SET = new Set<string>(SEARCH_ROLES);
 
@@ -42,6 +62,8 @@ export interface SearchHit {
 	role: string;
 	kind: string;
 	ts: string;
+	/** Character offset of the matching part, for log_read. */
+	offset: number;
 	snippet: string;
 }
 
@@ -60,6 +82,11 @@ export interface ReadEntry {
 	kind: string;
 	timestamp: string;
 	text: string;
+	/** Start of `text` within the full entry, and the full length, in characters. */
+	offset: number;
+	totalChars: number;
+	/** Where to continue when `text` stops short of the end. */
+	nextOffset: number | null;
 }
 
 export interface ReadResult {
@@ -80,9 +107,17 @@ export interface SessionRootOptions {
 export interface SearchOptions {
 	query: string;
 	limit?: number;
-	scope?: "all" | "cwd";
+	scope?: "all" | "cwd" | "session";
 	cwd?: string;
+	/** Current session id, for scope "session". */
+	sessionId?: string;
 	role?: string;
+	/** Local dates (YYYY-MM-DD), both inclusive. */
+	since?: string;
+	until?: string;
+	sort?: "relevance" | "oldest" | "newest";
+	/** Entries of one session to leave out, such as those the model can already see. */
+	exclude?: { sessionId: string; entryIds: string[] };
 }
 
 export interface ReadOptions {
@@ -90,6 +125,8 @@ export interface ReadOptions {
 	entryId: string;
 	before?: number;
 	after?: number;
+	/** Character offset into the requested entry, for reading long entries in parts. */
+	offset?: number;
 	roots: string[];
 }
 
@@ -207,7 +244,22 @@ function textFromContent(content: unknown): string {
 	return parts.join("\n");
 }
 
-function toolCallsFromContent(content: unknown): string[] {
+/**
+ * Render tool arguments with strings left raw. JSON escaping would turn a line
+ * break into a literal `\n` that the tokenizer glues onto the next word.
+ */
+function renderToolArgs(value: unknown, path = ""): string[] {
+	const label = path ? `${path}: ` : "";
+	if (typeof value === "string") return [`${label}${value}`];
+	if (Array.isArray(value)) return value.flatMap((item, i) => renderToolArgs(item, `${path}[${i}]`));
+	const record = asRecord(value);
+	if (record) {
+		return Object.entries(record).flatMap(([key, item]) => renderToolArgs(item, path ? `${path}.${key}` : key));
+	}
+	return value === undefined ? [] : [`${label}${String(value)}`];
+}
+
+function toolCallsFromContent(content: unknown, forIndex: boolean): string[] {
 	if (!Array.isArray(content)) return [];
 	const calls: string[] = [];
 	for (const item of content) {
@@ -215,31 +267,38 @@ function toolCallsFromContent(content: unknown): string[] {
 		if (!part) continue;
 		if (part.type !== "toolCall" && part.type !== "tool_use") continue;
 		const name = typeof part.name === "string" ? part.name : "tool";
-		let args = part.arguments ?? part.input ?? part.args ?? {};
-		let argText: string;
-		try {
-			argText = JSON.stringify(args);
-		} catch {
-			argText = String(args);
-		}
-		if (argText.length > 600) argText = `${argText.slice(0, 600)}…`;
-		calls.push(`[tool call] ${name}: ${argText}`);
+		if (forIndex && UNINDEXED_TOOLS.has(name)) continue;
+		calls.push(`[tool call] ${name}: ${renderToolArgs(part.arguments ?? part.input ?? part.args).join("\n")}`);
 	}
 	return calls;
 }
 
-function capIndexedText(text: string): string {
-	const trimmed = text.trim();
-	if (trimmed.length <= MAX_INDEXED_EVENT_CHARS) return trimmed;
-	return `${trimmed.slice(0, MAX_INDEXED_EVENT_CHARS)}\n…[index capped at ${MAX_INDEXED_EVENT_CHARS} chars; raw log unchanged]`;
+/** Split at line breaks where possible, so words are not cut in half. */
+function chunkText(text: string): Array<{ offset: number; text: string }> {
+	const chunks: Array<{ offset: number; text: string }> = [];
+	let start = 0;
+	while (start < text.length) {
+		let end = Math.min(text.length, start + INDEX_CHUNK_CHARS);
+		if (end < text.length) {
+			const window = text.slice(start, end);
+			const cut = Math.max(window.lastIndexOf("\n"), window.lastIndexOf(" ")) + 1;
+			if (cut > INDEX_CHUNK_CHARS / 2) end = start + cut;
+		}
+		chunks.push({ offset: start, text: text.slice(start, end) });
+		start = end;
+	}
+	return chunks;
 }
 
 function isRole(value: string): value is SearchRole {
 	return ROLE_SET.has(value);
 }
 
-/** Convert one session entry into a searchable event, or null if not conversational. */
-function extractEntryEvent(entry: Record<string, unknown>): IndexedEvent | null {
+/**
+ * Convert one session entry into an event, or null if not conversational.
+ * The index leaves out pi-thin's own tool traffic; reading keeps it.
+ */
+function extractEntryEvent(entry: Record<string, unknown>, forIndex: boolean): IndexedEvent | null {
 	const entryId = typeof entry.id === "string" ? entry.id : "";
 	const ts = typeof entry.timestamp === "string" ? entry.timestamp : "";
 	const type = entry.type;
@@ -250,7 +309,7 @@ function extractEntryEvent(entry: Record<string, unknown>): IndexedEvent | null 
 		const role = typeof message.role === "string" ? message.role : "";
 		if (role === "system") return null;
 		if (role === "user") {
-			const text = capIndexedText(textFromContent(message.content));
+			const text = textFromContent(message.content).trim();
 			if (!text) return null;
 			return { entryId, role: "user", kind: "message", ts, text };
 		}
@@ -258,15 +317,16 @@ function extractEntryEvent(entry: Record<string, unknown>): IndexedEvent | null 
 			const blocks: string[] = [];
 			const text = textFromContent(message.content).trim();
 			if (text) blocks.push(text);
-			blocks.push(...toolCallsFromContent(message.content));
-			const joined = capIndexedText(blocks.join("\n"));
+			blocks.push(...toolCallsFromContent(message.content, forIndex));
+			const joined = blocks.join("\n").trim();
 			if (!joined) return null;
 			return { entryId, role: "assistant", kind: "message", ts, text: joined };
 		}
 		if (role === "toolResult") {
-			const text = capIndexedText(textFromContent(message.content));
-			if (!text) return null;
 			const toolName = typeof message.toolName === "string" ? message.toolName : "tool";
+			if (forIndex && UNINDEXED_TOOLS.has(toolName)) return null;
+			const text = textFromContent(message.content).trim();
+			if (!text) return null;
 			return {
 				entryId,
 				role: "tool",
@@ -278,12 +338,12 @@ function extractEntryEvent(entry: Record<string, unknown>): IndexedEvent | null 
 		if (role === "bashExecution") {
 			const command = typeof message.command === "string" ? message.command : "";
 			const output = typeof message.output === "string" ? message.output : "";
-			const text = capIndexedText([command ? `$ ${command}` : "", output].filter(Boolean).join("\n"));
+			const text = [command ? `$ ${command}` : "", output].filter(Boolean).join("\n").trim();
 			if (!text) return null;
 			return { entryId, role: "tool", kind: "bash", ts, text };
 		}
 		if (role === "custom") {
-			const text = capIndexedText(textFromContent(message.content));
+			const text = textFromContent(message.content).trim();
 			if (!text) return null;
 			return { entryId, role: "custom", kind: "message", ts, text };
 		}
@@ -292,13 +352,13 @@ function extractEntryEvent(entry: Record<string, unknown>): IndexedEvent | null 
 
 	if (type === "compaction" || type === "branch_summary") {
 		const summary = typeof entry.summary === "string" ? entry.summary : "";
-		const text = capIndexedText(summary);
+		const text = summary.trim();
 		if (!text) return null;
 		return { entryId, role: "summary", kind: type, ts, text };
 	}
 
 	if (type === "custom_message") {
-		const text = capIndexedText(textFromContent(entry.content));
+		const text = textFromContent(entry.content).trim();
 		if (!text) return null;
 		const customType = typeof entry.customType === "string" ? entry.customType : "custom";
 		return { entryId, role: "custom", kind: customType, ts, text };
@@ -340,7 +400,7 @@ export function parseSessionFile(file: string): ParsedSession | null {
 			name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : null;
 			continue;
 		}
-		const event = extractEntryEvent(entry);
+		const event = extractEntryEvent(entry, true);
 		if (event) events.push(event);
 	}
 
@@ -356,40 +416,65 @@ export function parseSessionFile(file: string): ParsedSession | null {
 	return { sessionId, cwd, startedAt, name, events };
 }
 
-function parseEntryForRead(entry: Record<string, unknown>): ReadEntry {
-	const event = extractEntryEvent(entry);
-	if (event) {
-		let text = event.text;
-		if (text.length > MAX_READ_ENTRY_CHARS) {
-			text = `${text.slice(0, MAX_READ_ENTRY_CHARS)}\n…[truncated at ${MAX_READ_ENTRY_CHARS} chars; raw log on disk is untouched]`;
-		}
-		return {
-			id: event.entryId,
-			type: typeof entry.type === "string" ? entry.type : "unknown",
-			role: event.role,
-			kind: event.kind,
-			timestamp: event.ts,
-			text,
-		};
+/** Longest slice from `start` that fits both budgets without splitting a character. */
+function sliceWithin(text: string, start: number, maxBytes: number, maxLines: number): { text: string; end: number } {
+	let bytes = 0;
+	let lines = 1;
+	let end = start;
+	while (end < text.length) {
+		const char = String.fromCodePoint(text.codePointAt(end) as number);
+		bytes += Buffer.byteLength(char);
+		if (char === "\n") lines += 1;
+		if (bytes > maxBytes || lines > maxLines) break;
+		end += char.length;
 	}
-	const id = typeof entry.id === "string" ? entry.id : "";
+	return { text: text.slice(start, end), end };
+}
+
+function parseEntryForRead(
+	entry: Record<string, unknown>,
+	budget: { offset: number; maxBytes: number; maxLines: number },
+): ReadEntry {
 	const type = typeof entry.type === "string" ? entry.type : "unknown";
-	let text = `[${type} entry]`;
-	if (type === "custom" && typeof entry.customType === "string") text = `[custom: ${entry.customType}]`;
-	if (type === "system") text = "[system prompt state]";
+	const event = extractEntryEvent(entry, false);
+	let full = event?.text;
+	if (full === undefined) {
+		full = `[${type} entry]`;
+		if (type === "custom" && typeof entry.customType === "string") full = `[custom: ${entry.customType}]`;
+		if (type === "system") full = "[system prompt state]";
+	}
+	if (budget.offset > 0 && budget.offset >= full.length) {
+		throw new Error(`offset ${budget.offset} is past the end of the entry (${full.length} chars)`);
+	}
+	const { text, end } = sliceWithin(full, budget.offset, budget.maxBytes, budget.maxLines);
 	return {
-		id,
+		id: event?.entryId ?? (typeof entry.id === "string" ? entry.id : ""),
 		type,
-		role: "meta",
-		kind: type,
-		timestamp: typeof entry.timestamp === "string" ? entry.timestamp : "",
+		role: event?.role ?? "meta",
+		kind: event?.kind ?? type,
+		timestamp: event?.ts ?? (typeof entry.timestamp === "string" ? entry.timestamp : ""),
 		text,
+		offset: budget.offset,
+		totalChars: full.length,
+		nextOffset: end < full.length ? end : null,
 	};
 }
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
 	const n = typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
 	return Math.min(max, Math.max(min, n));
+}
+
+/** UTC timestamp of local midnight on `date`, or on the day after it. */
+function localMidnight(name: string, date: string, dayOffset: 0 | 1): string {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+	const [year, month, day] = match ? match.slice(1).map(Number) : [0, 0, 0];
+	const midnight = new Date(year, month - 1, day + dayOffset);
+	const real = new Date(year, month - 1, day);
+	if (!match || real.getMonth() !== month - 1 || real.getDate() !== day) {
+		throw new Error(`${name} must be a date like 2026-12-08`);
+	}
+	return midnight.toISOString();
 }
 
 function queryTerms(query: string): string[] {
@@ -435,6 +520,12 @@ function pathInsideRoots(file: string, roots: string[]): boolean {
 	return false;
 }
 
+/** SQLite's "malformed" and "not a database" errors, including their extended codes. */
+export function isDamagedIndex(error: unknown): boolean {
+	const code = (error as { errcode?: unknown } | null)?.errcode;
+	return typeof code === "number" && [11, 26].includes(code & 0xff);
+}
+
 export class SessionIndex {
 	dbPath: string;
 	private db: DatabaseSync | null = null;
@@ -453,9 +544,16 @@ export class SessionIndex {
 		}
 		const db = new DatabaseSync(this.dbPath);
 		try {
-			db.exec("PRAGMA journal_mode = WAL");
+			// Other Pi processes share this file. No WAL: switching to it fails at once
+			// when another process has the file open, without honouring this timeout.
+			db.exec(`PRAGMA busy_timeout = ${LOCK_WAIT_MS}`);
 			db.exec("PRAGMA synchronous = NORMAL");
-			db.exec("PRAGMA busy_timeout = 3000");
+			db.exec("BEGIN IMMEDIATE");
+			const version = db.prepare("PRAGMA user_version").get() as { user_version: number };
+			if (version.user_version !== INDEX_VERSION) {
+				db.exec("DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS events_fts;");
+				db.exec(`PRAGMA user_version = ${INDEX_VERSION}`);
+			}
 			db.exec(`
 				CREATE TABLE IF NOT EXISTS sessions (
 					file TEXT PRIMARY KEY,
@@ -477,9 +575,11 @@ export class SessionIndex {
 					role UNINDEXED,
 					kind UNINDEXED,
 					ts UNINDEXED,
+					chunk_offset UNINDEXED,
 					tokenize = 'porter unicode61'
 				);
 			`);
+			db.exec("COMMIT");
 		} catch (error) {
 			db.close();
 			throw error;
@@ -499,115 +599,88 @@ export class SessionIndex {
 		this.db = null;
 	}
 
+	/** Delete the index files. The next sync rebuilds them from the session logs. */
+	reset(): void {
+		try {
+			this.close();
+		} catch {
+			// A damaged database may fail to close cleanly.
+		}
+		this.db = null;
+		for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(this.dbPath + suffix, { force: true });
+	}
+
 	/** Incrementally index changed session files and drop vanished ones. */
 	sync(roots: string[]): SyncStats {
 		const db = this.open();
-		const files = discoverSessionFiles(roots);
-		const discovered = new Set(files);
-		const existingRows = db.prepare("SELECT file, mtime_ms, size FROM sessions").all() as Array<{
-			file: string;
-			mtime_ms: number;
-			size: number;
-		}>;
-		const known = new Map(existingRows.map((row) => [row.file, row]));
-
-		const stats: SyncStats = { files: files.length, changed: 0, removed: 0, events: 0 };
-		const insertSession = db.prepare(
-			"INSERT INTO sessions (file, session_id, cwd, name, started_at, mtime_ms, size, event_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		);
-		const insertEvent = db.prepare(
-			"INSERT INTO events_fts (text, file, session_id, entry_id, role, kind, ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		);
-
-		for (const file of files) {
-			let stat;
+		const files = discoverSessionFiles(roots).flatMap((file) => {
 			try {
-				stat = statSync(file);
+				const { mtimeMs, size } = statSync(file);
+				return [{ file, mtimeMs, size }];
 			} catch {
-				continue;
+				return [];
 			}
-			const prev = known.get(file);
-			if (prev && prev.size === stat.size && Math.abs(prev.mtime_ms - stat.mtimeMs) < 1) {
-				continue;
-			}
-			const parsed = parseSessionFile(file);
-			if (!parsed) {
-				// A previously indexed file that no longer parses should not leave stale
-				// results behind. The file itself is never touched.
-				if (prev) {
-					db.exec("BEGIN IMMEDIATE");
-					try {
-						db.prepare("DELETE FROM events_fts WHERE file = ?").run(file);
-						db.prepare("DELETE FROM sessions WHERE file = ?").run(file);
-						db.exec("COMMIT");
-					} catch (error) {
-						try {
-							db.exec("ROLLBACK");
-						} catch {
-							// Ignore rollback errors.
-						}
-						throw error;
+		});
+		const discovered = new Set(files.map(({ file }) => file));
+		const stats: SyncStats = { files: files.length, changed: 0, removed: 0, events: 0 };
+
+		const pendingWork = () => {
+			const rows = db.prepare("SELECT file, mtime_ms, size FROM sessions").all() as Array<{ file: string; mtime_ms: number; size: number }>;
+			const known = new Map(rows.map((row) => [row.file, row]));
+			return {
+				known,
+				changed: files.filter(({ file, mtimeMs, size }) => {
+					const row = known.get(file);
+					return !row || row.size !== size || Math.abs(row.mtime_ms - mtimeMs) >= 1;
+				}),
+				removed: rows.filter((row) => !discovered.has(row.file)).map((row) => row.file),
+			};
+		};
+		const pending = pendingWork();
+		if (pending.changed.length === 0 && pending.removed.length === 0) return stats;
+
+		db.exec("BEGIN IMMEDIATE");
+		try {
+			// Look again: another Pi process may have done the work while we waited for the lock.
+			const { known, changed, removed } = pendingWork();
+			const deleteEvents = db.prepare("DELETE FROM events_fts WHERE file = ?");
+			const deleteSession = db.prepare("DELETE FROM sessions WHERE file = ?");
+			const insertSession = db.prepare(
+				"INSERT INTO sessions (file, session_id, cwd, name, started_at, mtime_ms, size, event_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			);
+			const insertEvent = db.prepare(
+				"INSERT INTO events_fts (text, file, session_id, entry_id, role, kind, ts, chunk_offset) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			);
+			const forget = (file: string) => {
+				deleteEvents.run(file);
+				deleteSession.run(file);
+			};
+
+			for (const { file, mtimeMs, size } of changed) {
+				const parsed = parseSessionFile(file);
+				// Also when a file no longer parses, so it leaves no stale results behind.
+				if (known.has(file)) forget(file);
+				if (!parsed) continue;
+				insertSession.run(file, parsed.sessionId, parsed.cwd, parsed.name, parsed.startedAt, mtimeMs, size, parsed.events.length);
+				for (const event of parsed.events) {
+					for (const chunk of chunkText(event.text)) {
+						insertEvent.run(chunk.text, file, parsed.sessionId, event.entryId, event.role, event.kind, event.ts, chunk.offset);
 					}
 				}
-				continue;
+				stats.changed += 1;
+				stats.events += parsed.events.length;
 			}
-
-			db.exec("BEGIN IMMEDIATE");
+			for (const file of removed) forget(file);
+			stats.removed = removed.length;
+			db.exec("COMMIT");
+		} catch (error) {
 			try {
-				db.prepare("DELETE FROM events_fts WHERE file = ?").run(file);
-				db.prepare("DELETE FROM sessions WHERE file = ?").run(file);
-				insertSession.run(
-					file,
-					parsed.sessionId,
-					parsed.cwd,
-					parsed.name,
-					parsed.startedAt,
-					stat.mtimeMs,
-					stat.size,
-					parsed.events.length,
-				);
-				for (const event of parsed.events) {
-					insertEvent.run(
-						event.text,
-						file,
-						parsed.sessionId,
-						event.entryId,
-						event.role,
-						event.kind,
-						event.ts,
-					);
-				}
-				db.exec("COMMIT");
-			} catch (error) {
-				try {
-					db.exec("ROLLBACK");
-				} catch {
-					// Ignore rollback errors.
-				}
-				throw error;
+				db.exec("ROLLBACK");
+			} catch {
+				// Ignore rollback errors.
 			}
-			stats.changed += 1;
-			stats.events += parsed.events.length;
+			throw error;
 		}
-
-		for (const row of existingRows) {
-			if (discovered.has(row.file)) continue;
-			db.exec("BEGIN IMMEDIATE");
-			try {
-				db.prepare("DELETE FROM events_fts WHERE file = ?").run(row.file);
-				db.prepare("DELETE FROM sessions WHERE file = ?").run(row.file);
-				db.exec("COMMIT");
-			} catch (error) {
-				try {
-					db.exec("ROLLBACK");
-				} catch {
-					// Ignore rollback errors.
-				}
-				throw error;
-			}
-			stats.removed += 1;
-		}
-
 		return stats;
 	}
 
@@ -616,12 +689,16 @@ export class SessionIndex {
 		const terms = queryTerms(String(options.query ?? ""));
 		if (terms.length === 0) throw new Error("query must contain at least one word or number");
 		const limit = clampInt(options.limit, DEFAULT_SEARCH_LIMIT, 1, MAX_SEARCH_LIMIT);
-		const scope = options.scope === "cwd" ? "cwd" : "all";
+		const scope = options.scope ?? "all";
+		const sort = options.sort ?? "relevance";
 		if (options.role !== undefined && !isRole(options.role)) {
 			throw new Error(`role must be one of: ${SEARCH_ROLES.join(", ")}`);
 		}
 		const role = options.role;
 		const cwd = options.cwd ?? "";
+
+		const since = options.since ? localMidnight("since", options.since, 0) : null;
+		const before = options.until ? localMidnight("until", options.until, 1) : null;
 
 		const run = (operator: "AND" | "OR") => {
 			const clauses = ["events_fts MATCH ?"];
@@ -633,6 +710,24 @@ export class SessionIndex {
 			if (scope === "cwd") {
 				clauses.push("s.cwd = ?");
 				params.push(cwd);
+			} else if (scope === "session") {
+				clauses.push("events_fts.session_id = ?");
+				params.push(options.sessionId ?? "");
+			}
+			if (since) {
+				clauses.push("events_fts.ts >= ?");
+				params.push(since);
+			}
+			if (before) {
+				clauses.push("events_fts.ts <> '' AND events_fts.ts < ?");
+				params.push(before);
+			}
+			// Any-word matches are too loose to order by date alone: take the best, then sort those.
+			const byDate = sort !== "relevance" && operator === "AND";
+			const order = byDate ? `events_fts.ts ${sort === "oldest" ? "ASC" : "DESC"}, rank` : "rank";
+			if (options.exclude) {
+				clauses.push("NOT (events_fts.session_id = ? AND events_fts.entry_id IN (SELECT value FROM json_each(?)))");
+				params.push(options.exclude.sessionId, JSON.stringify(options.exclude.entryIds));
 			}
 			const sql = `
 				SELECT
@@ -643,19 +738,34 @@ export class SessionIndex {
 					events_fts.role AS role,
 					events_fts.kind AS kind,
 					events_fts.ts AS ts,
+					events_fts.chunk_offset AS chunkOffset,
 					snippet(events_fts, 0, '[', ']', '…', 16) AS snippet,
 					bm25(events_fts) AS rank
 				FROM events_fts
 				JOIN sessions s ON s.file = events_fts.file
 				WHERE ${clauses.join(" AND ")}
-				ORDER BY rank
+				ORDER BY ${order}
 				LIMIT ?
 			`;
-			return db.prepare(sql).all(...params, limit) as Array<Record<string, unknown>>;
+			const rows = db.prepare(sql).all(...params, limit * MAX_CHUNKS_PER_HIT) as Array<Record<string, unknown>>;
+			// Keep the best chunk of each entry, so one long log cannot fill the results.
+			const seen = new Set<string>();
+			return rows
+				.filter((row) => {
+					const key = `${row.sessionId}/${row.entryId}`;
+					return !seen.has(key) && seen.add(key);
+				})
+				.slice(0, limit);
 		};
 
 		let rows = run("AND");
-		if (rows.length === 0 && terms.length > 1) rows = run("OR");
+		if (rows.length === 0 && terms.length > 1) {
+			rows = run("OR");
+			if (sort !== "relevance") {
+				const direction = sort === "oldest" ? 1 : -1;
+				rows.sort((a, b) => direction * String(a.ts).localeCompare(String(b.ts)));
+			}
+		}
 		return rows.map((row) => ({
 			sessionId: String(row.sessionId ?? ""),
 			sessionName: row.sessionName === null || row.sessionName === undefined ? null : String(row.sessionName),
@@ -664,6 +774,7 @@ export class SessionIndex {
 			role: String(row.role ?? ""),
 			kind: String(row.kind ?? ""),
 			ts: String(row.ts ?? ""),
+			offset: Number(row.chunkOffset ?? 0),
 			snippet: cleanSnippet(row.snippet),
 		}));
 	}
@@ -739,12 +850,29 @@ export class SessionIndex {
 		const target = entries.findIndex((entry) => entry.id === entryId);
 		if (target < 0) throw new Error(`entry "${entryId}" was not found in session ${row.sessionId}`);
 
-		const before = clampInt(options.before, 1, 0, 5);
-		const after = clampInt(options.after, 1, 0, 5);
+		const offset = clampInt(options.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+		// Continuing a long entry: the neighbours were already shown.
+		const defaultNeighbours = offset > 0 ? 0 : 1;
+		const before = clampInt(options.before, defaultNeighbours, 0, 5);
+		const after = clampInt(options.after, defaultNeighbours, 0, 5);
 		const start = Math.max(0, target - before);
 		const end = Math.min(entries.length - 1, target + after);
+		const neighbours = Math.max(1, end - start);
 		const out: ReadEntry[] = [];
-		for (let i = start; i <= end; i += 1) out.push(parseEntryForRead(entries[i]));
+		for (let i = start; i <= end; i += 1) {
+			out.push(
+				parseEntryForRead(
+					entries[i],
+					i === target
+						? { offset, maxBytes: READ_TARGET_BYTES, maxLines: READ_TARGET_LINES }
+						: {
+								offset: 0,
+								maxBytes: Math.floor(READ_NEIGHBOUR_BYTES / neighbours),
+								maxLines: Math.floor(READ_NEIGHBOUR_LINES / neighbours),
+							},
+				),
+			);
+		}
 		return {
 			sessionId: row.sessionId,
 			sessionName: row.name ?? null,
