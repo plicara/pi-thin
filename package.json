@@ -1,8 +1,8 @@
 {
   "name": "pi-thin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "A thin Pi harness mode: bash-only loadout, raw-session memory search, context meter, and an ask-first permission gate.",
+  "description": "A thin coding harness built on Pi: bash-only loadout, raw-session memory search, context meter, and an ask-first permission gate.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -10,18 +10,25 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "test": "node --test tests/",
-    "smoke": "node scripts/rpc-smoke.mjs && node scripts/e2e.mjs"
+    "smoke": "node scripts/rpc-smoke.mjs && node scripts/e2e.mjs && node scripts/e2e.mjs --command"
   },
+  "bin": {
+    "pi-thin": "bin/pi-thin.mjs"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
   "pi": {
     "extensions": [
       "./src/index.ts"
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "1.10.0"
   }
 }

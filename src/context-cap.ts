@@ -15,7 +15,7 @@ const KEEP_RECENT_TOKENS = 20_000;
 export const LOG_NOTE =
 	'The messages behind this summary are still in the session log. For exact details, use log_search with scope "session".';
 
-type Host = Pick<typeof import("@earendil-works/pi-coding-agent"), "findCutPoint" | "generateSummaryWithUsage">;
+export type Host = Pick<typeof import("@earendil-works/pi-coding-agent"), "findCutPoint" | "generateSummaryWithUsage">;
 
 /** Loaded on use, so the module also runs under plain Node in tests. */
 const loadHost = (): Promise<Host> => import("@earendil-works/pi-coding-agent");

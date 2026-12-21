@@ -559,3 +559,23 @@ test("tools other packages activate after /thin on are removed before each run a
 	await pi._commands.get("thin").handler("off", ctx);
 	assert.deepEqual(pi.getActiveTools(), ["read", "bash", "edit", "write", "web_search"]);
 });
+
+test("thinByDefault: starts thin, remembers /thin off, and treats an unrecorded branch as thin", async () => {
+	const normal = ["read", "bash", "edit", "write"];
+	const pi = makeMockPi();
+	thinExtension(pi, { thinByDefault: true });
+	const ctx = makeCtx(pi, { sessionFile: "/work/smoke/s.jsonl" });
+	await fire(pi, "session_start", {}, ctx);
+	assert.deepEqual(pi.getActiveTools(), [...THIN_TOOL_NAMES]);
+	await pi._commands.get("thin").handler("off", ctx);
+	assert.deepEqual(pi.getActiveTools(), normal);
+	await fire(pi, "session_start", {}, ctx);
+	assert.deepEqual(pi.getActiveTools(), normal, "a restart keeps thin mode off");
+
+	pi._branch.length = 0;
+	await fire(pi, "session_tree", {}, ctx);
+	assert.deepEqual(pi.getActiveTools(), [...THIN_TOOL_NAMES]);
+	assert.equal(pi._branch.length, 0, "navigating must not write to the session");
+	await pi._commands.get("thin").handler("off", ctx);
+	assert.deepEqual(pi.getActiveTools(), normal);
+});
