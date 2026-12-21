@@ -191,3 +191,7 @@ These are small runs that show the pieces work. They say nothing yet about wheth
 ## Upgrading Pi
 
 The version is pinned in `peerDependencies`, because many Pi releases contain breaking changes. A global npm install brings that version along, while `pi install` skips it and uses the Pi that is running. To upgrade, raise the pin and run `npm test` and `npm run smoke`.
+
+## License
+
+[MIT](LICENSE)
