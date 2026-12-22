@@ -36,7 +36,7 @@ While thin mode is on, the context is capped at 400k tokens. Change it for a run
 
 The full text stays in the session file, so `log_search` with `scope: "session"` still finds what the summary dropped; each summary says so. There is no practical limit on session length: compaction repeats as needed, and re-indexing a 50 MB session takes about 1.5 s.
 
-This lives in the extension, not in Pi's settings, so normal Pi sessions are unaffected. Pi's own compaction still applies near the model's full window, which covers models smaller than the cap. The check runs after each turn, so the first request after resuming a session that is already over the limit is sent in full.
+This lives in the extension, not in Pi's settings, so normal Pi sessions are unaffected. Pi's own compaction still applies near the model's full window, which covers models smaller than the cap. The check runs after each turn, so the first request after resuming a session that is already over the limit is sent in full. Pi estimates the size of new tool output, so dense data can overshoot the limit by some tens of thousands of tokens.
 
 ## Dates
 

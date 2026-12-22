@@ -1,53 +1,57 @@
 # pi-thin
 
-A coding agent that gets out of the model's way. It has a very short prompt, one working tool (`bash`), and a searchable memory of every past session.
+pi-thin is a minimal coding agent for your terminal. It gives the model a shell, a short prompt and a searchable history of your past sessions, then gets out of the way. Built on [Pi](https://github.com/earendil-works/pi).
+
+<p align="center"><img src="docs/images/terminal.svg" width="720" alt="pi-thin searching past sessions to answer why a retry policy was changed"></p>
+
+## 🚀 Getting started
+
+Install with npm (requires Node.js 22.19 or newer):
 
 ```bash
 npm install -g git+https://github.com/plicara/pi-thin.git
+```
+
+Start it in your project:
+
+```bash
+cd /path/to/project
 pi-thin
 ```
 
-Run `/login` the first time, then work as usual. It is built on [Pi](https://github.com/earendil-works/pi) but keeps its own settings, logins and sessions in `~/.pi-thin`, so an existing Pi setup is left alone.
+Run `/login` to connect a subscription or API key, then give it a task:
 
-## 💬 What it's like
+- `Fix the failing test in the payments module`
+- `Why did we change the courier retry policy?`
+- `Pick up the refactor we started last week`
 
-> **You:** We settled the retry policy in an earlier session. Look it up and implement it.
->
-> **pi-thin:** Done, and the test passes. The current policy is 4 attempts, starting at 250 ms and tripling each time. It was decided on Tuesday 2026-12-08 and replaced the one from 2026-11-24.
+## ✨ Features
 
-It found that by searching the raw logs of old sessions. (Shortened from a test run on made-up sessions.)
+- **Bash only:** the model reads, edits and runs everything through the shell.
+- **Session memory:** full-text search across all your past sessions, so it can look up what was decided and when.
+- **Short prompt:** about 135 words, plus your `AGENTS.md`.
+- **Long sessions:** context is compacted at 400k tokens, and the full history stays searchable.
+- **Confirmation prompts:** asks before commands like `rm -rf` and `git push --force`.
+- **Works alongside Pi:** keeps its own settings and sessions in `~/.pi-thin`, or [runs as a Pi extension](docs/usage.md#as-a-pi-extension).
 
-## 🧩 What you get
+## 💡 Why
 
-- **Short prompt:** about 135 words. Your `AGENTS.md` files still apply.
-- **Just bash:** no separate read, edit or write tools.
-- **Memory:** full-text search over past sessions, with dates.
-- **Long sessions:** older messages are summarized at 400k tokens, and the originals stay searchable.
-- **Asks first:** confirms before risky commands such as `rm -rf` or `git push --force`.
+Coding agents keep gaining tools, rules and instructions. As models improve, they may need less of it. pi-thin takes most of the harness away to see how far a capable model gets with a shell and its own history.
 
-> [!WARNING]
-> The confirmation is a speed bump, not a sandbox. Use a container for untrusted code. Anything a memory search finds, from any project, is sent to your model's provider.
+It is an early experiment, and has not been benchmarked against other agents.
 
-## ⌨️ Everyday commands
+## 🔒 Security
 
-| To | Run |
-| --- | --- |
-| Use Pi's normal prompt and tools in this session | `/thin off` |
-| Turn thin mode back on | `/thin on` |
-| Update | the install command again |
-| Uninstall | `npm rm -g pi-thin`, then delete `~/.pi-thin` |
+pi-thin runs with your user's permissions. Confirmation prompts catch common mistakes, but they are not a sandbox, so run it in a container when working with untrusted code.
 
-Already use Pi? You can [run pi-thin as an extension](docs/usage.md#as-a-pi-extension) or [let it search your Pi sessions](docs/usage.md#searching-other-sessions).
+Session search covers every project. Whatever the model reads from past sessions is sent to your model provider.
 
-## 🧪 Status
+## 📚 Documentation
 
-This is an experiment in how little harness a capable model needs. It works and is tested, but we don't know yet whether it does better than default Pi.
+- [Usage](docs/usage.md): installation options, commands, configuration and updating
+- [How it works](docs/how-it-works.md): the prompt, session memory, compaction and confirmations
+- [Development](docs/development.md): code layout, testing and upgrading Pi
 
-## 📚 More
+## License
 
-- [Usage](docs/usage.md): install options, settings, commands and the model's tools
-- [How it works](docs/how-it-works.md): prompt, memory index, context limit, confirmation rules
-- [Development](docs/development.md): code layout, tests and results, upgrading Pi
-- [Research notes](RESEARCH.md): the Pi APIs this relies on
-
-[MIT](LICENSE) license.
+[MIT](LICENSE)

@@ -2,7 +2,7 @@
 
 [← README](../README.md)
 
-## As its own command
+## Standalone command
 
 `pi-thin` brings its own pinned copy of Pi (about 165 MB) and keeps settings, logins and sessions in `~/.pi-thin/agent`. It never uses `~/.pi/agent`, so an existing Pi setup is left alone. Run `/login` on first use.
 
@@ -13,7 +13,7 @@
 | Use another folder | `PI_THIN_DIR=/some/folder pi-thin` |
 | Remove it | `npm rm -g pi-thin`, then delete `~/.pi-thin` |
 
-It takes the same options and subcommands as `pi`. A few things to know:
+It takes the same options and subcommands as `pi`.
 
 - npm may warn that an install script of `protobufjs` was skipped. pi-thin works without it.
 - Some screens still say "pi". That name comes from Pi's own package.
@@ -61,7 +61,7 @@ The footer shows usage against the limit after each turn, such as `thin 120k/400
 
 ## The model's tools
 
-You don't call these yourself. The model has them alongside `bash`.
+The model uses these alongside `bash`.
 
 | Tool | Purpose |
 | --- | --- |
