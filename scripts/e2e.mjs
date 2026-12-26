@@ -47,7 +47,7 @@ async function fakeModel() {
 	const model = { steps: [], requests: [], summaries: [], onSummary: null };
 	const server = http.createServer((req, res) => {
 		let raw = "";
-		req.on("data", (chunk) => (raw += chunk));
+		req.setEncoding("utf8").on("data", (chunk) => (raw += chunk));
 		req.on("end", async () => {
 			const body = JSON.parse(raw);
 			const isSummary = /summarization assistant/i.test(textOf(body.messages[0]?.content));
