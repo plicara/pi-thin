@@ -308,6 +308,19 @@ const scenarios = {
 		assert.deepEqual(w.seen(), THIN_VIEW, "--thin covers new sessions too");
 	},
 
+	"memory: a fork does not find its parent's copy of what it can see": async (w) => {
+		const pi = await w.pi("--thin");
+		await pi.run("the zebrafish retry is two minutes");
+		await pi.run("second question");
+		const { messages } = await pi.rpc({ type: "get_fork_messages" });
+		await pi.rpc({ type: "fork", entryId: messages[1].entryId });
+		await pi.run("in the fork", { tool: "log_search", args: { query: "zebrafish" } });
+		assert.match(w.lastTool(), /No matches found/);
+		await pi.rpc({ type: "new_session" });
+		await pi.run("elsewhere", { tool: "log_search", args: { query: "zebrafish" } });
+		assert.match(w.lastTool(), /Found 1 match /, "other sessions see one copy");
+	},
+
 	"memory: finds, dates and filters old sessions": async (w) => {
 		w.seed("one", "old-session-1", [said("u1", "user", "The quokka deploy window is Tuesday, because finance batches on Monday.", "01"), said("a1", "assistant", "Noted the quokka window.", "02")]);
 		w.seed("two", "old-session-2", [said("u2", "user", "Move the quokka deploy window to Friday.", "09")], w.cwd);

@@ -22,6 +22,7 @@ Sessions come from the agent folder's `sessions/`, `PI_CODING_AGENT_SESSION_DIR`
 - Every regular `*.jsonl` file in those folders, on all branches, including messages from before a compaction. Symlinks and malformed lines are skipped.
 - User and assistant text, tool calls and results, bash commands with their output, summaries, and custom messages. System prompts and thinking are left out.
 - Long entries in full, in chunks of about 8,000 characters. A search returns each entry once, at its best match.
+- Forked sessions, which repeat their parent's entries. A search returns one copy, and none if the entry is already in context.
 - Not pi-thin's own tool calls. Pi saves a call before running it, so `log_search` would find its own query first. `log_read` still shows them.
 
 **Keeping it current**

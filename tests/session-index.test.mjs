@@ -514,3 +514,28 @@ test("a second index object reuses work already done by the first", () => {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("entries shared by forks are found once, and hidden once they are in context", () => {
+	const base = mkdtempSync(join(tmpdir(), "pi-thin-forks-"));
+	const root = join(base, "sessions");
+	mkdirSync(root);
+	const shared = [message("q1", null, "user", "why zebrafish retry", TS1), message("a1", "q1", "assistant", "because of zebrafish timeouts", TS1)];
+	const session = (id, startedAt, messages) => writeSession(join(root, `${id}.jsonl`), { id, cwd: "/work", startedAt, messages });
+	// File names sort the other way round, so the order below comes from the start times.
+	session("z-parent", TS1, shared);
+	session("b-fork", TS2, shared);
+	session("a-fork", "2026-12-03T10:00:00.000Z", [...shared, message("q2", "a1", "user", "zebrafish again", TS2)]);
+	// Same short id, but written at another time: a different entry.
+	session("unrelated", TS2, [message("a1", null, "user", "a zebrafish elsewhere", TS2)]);
+
+	const index = new SessionIndex(join(base, "index.sqlite"));
+	index.sync([root]);
+	const found = (options) => index.search({ query: "zebrafish", ...options }).map((hit) => `${hit.sessionId}/${hit.entryId}`).sort();
+
+	assert.deepEqual(found({}), ["a-fork/q2", "unrelated/a1", "z-parent/a1", "z-parent/q1"], "one copy each, from the original");
+	assert.deepEqual(found({ sessionId: "b-fork" }), ["a-fork/q2", "b-fork/a1", "b-fork/q1", "unrelated/a1"], "the current session's copy wins");
+	assert.deepEqual(found({ sessionId: "b-fork", exclude: [{ id: "q1", ts: TS1 }, { id: "a1", ts: TS1 }] }), ["a-fork/q2", "unrelated/a1"]);
+	assert.deepEqual(found({ sessionId: "b-fork", scope: "session" }), ["b-fork/a1", "b-fork/q1"]);
+	index.close();
+	rmSync(base, { recursive: true });
+});

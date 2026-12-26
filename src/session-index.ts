@@ -116,8 +116,11 @@ export interface SearchOptions {
 	since?: string;
 	until?: string;
 	sort?: "relevance" | "oldest" | "newest";
-	/** Entries of one session to leave out, such as those the model can already see. */
-	exclude?: { sessionId: string; entryIds: string[] };
+	/**
+	 * Entries to leave out, such as those the model can already see. Id and time
+	 * together, because a fork copies both: this hides the copies as well.
+	 */
+	exclude?: Array<{ id: string; ts: string }>;
 }
 
 export interface ReadOptions {
@@ -726,8 +729,8 @@ export class SessionIndex {
 			const byDate = sort !== "relevance" && operator === "AND";
 			const order = byDate ? `events_fts.ts ${sort === "oldest" ? "ASC" : "DESC"}, rank` : "rank";
 			if (options.exclude) {
-				clauses.push("NOT (events_fts.session_id = ? AND events_fts.entry_id IN (SELECT value FROM json_each(?)))");
-				params.push(options.exclude.sessionId, JSON.stringify(options.exclude.entryIds));
+				clauses.push("(events_fts.entry_id || '/' || events_fts.ts) NOT IN (SELECT value FROM json_each(?))");
+				params.push(JSON.stringify(options.exclude.map(({ id, ts }) => `${id}/${ts}`)));
 			}
 			const sql = `
 				SELECT
@@ -744,15 +747,16 @@ export class SessionIndex {
 				FROM events_fts
 				JOIN sessions s ON s.file = events_fts.file
 				WHERE ${clauses.join(" AND ")}
-				ORDER BY ${order}
+				ORDER BY ${order}, s.session_id = ? DESC, s.started_at
 				LIMIT ?
 			`;
-			const rows = db.prepare(sql).all(...params, limit * MAX_CHUNKS_PER_HIT) as Array<Record<string, unknown>>;
-			// Keep the best chunk of each entry, so one long log cannot fill the results.
+			const rows = db.prepare(sql).all(...params, options.sessionId ?? "", limit * MAX_CHUNKS_PER_HIT) as Array<Record<string, unknown>>;
+			// Keep the best chunk of each entry, so one long log cannot fill the results, and
+			// one copy of an entry that forks share: this session's, or else the oldest.
 			const seen = new Set<string>();
 			return rows
 				.filter((row) => {
-					const key = `${row.sessionId}/${row.entryId}`;
+					const key = row.entryId && row.ts ? `${row.entryId}/${row.ts}` : `${row.sessionId}/${row.entryId}`;
 					return !seen.has(key) && seen.add(key);
 				})
 				.slice(0, limit);
