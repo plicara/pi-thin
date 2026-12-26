@@ -1,0 +1,40 @@
+harness   model                task             ok    done  checker   tokens turns   wall_s      cost
+----------------------------------------------------------------------------------------------------
+pi_stock  deepseek-v4.1-flash  add-feature      True  True  0          10771     6   27.037  0.003122
+pi_stock  deepseek-v4.1-flash  build-a-cli      True  True  0           3695     4    7.899  0.000832
+pi_stock  deepseek-v4.1-flash  fix-failing-test True  True  0           2988     5     9.39  0.000617
+pi_stock  deepseek-v4.1-flash  make-ci-green    True  True  0           7502     4    7.727  0.001525
+pi_stock  deepseek-v4.1-flash  make-it-run      True  True  0           4013     5   10.264  0.000972
+pi_stock  deepseek-v4.1-flash  misleading-error True  True  0           2940     5     9.85  0.000678
+pi_stock  deepseek-v4.1-flash  taskflow         True  True  0          41633     6   29.069  0.007312
+pi_stock  deepseek-v4.1-flash  webcore          True  True  0         150514    19  364.757  0.052723
+pi_stock  glm-5.3-flash        add-feature      True  True  0          37757    17  219.234  0.014878
+pi_stock  glm-5.3-flash        build-a-cli      True  True  0           8192     4   32.219  0.002028
+pi_stock  glm-5.3-flash        fix-failing-test True  True  0           5067     4   11.503  0.000966
+pi_stock  glm-5.3-flash        make-ci-green    True  True  0          11686     8   27.732  0.002915
+pi_stock  glm-5.3-flash        make-it-run      True  True  0           3989     5    13.31  0.000899
+pi_stock  glm-5.3-flash        misleading-error True  True  0           4919     6   18.069  0.001127
+pi_stock  glm-5.3-flash        taskflow         True  True  0          41850    26   96.159  0.016511
+pi_stock  glm-5.3-flash        webcore          False True  1          48110    13  811.676  0.017792
+pi_thin   deepseek-v4.1-flash  add-feature      True  True  0           8614     4   15.509  0.002232
+pi_thin   deepseek-v4.1-flash  build-a-cli      True  True  0           3432     3     7.65  0.000837
+pi_thin   deepseek-v4.1-flash  fix-failing-test True  True  0           2657     3    5.946  0.000533
+pi_thin   deepseek-v4.1-flash  make-ci-green    True  True  0           7144     4    9.564  0.001509
+pi_thin   deepseek-v4.1-flash  make-it-run      True  True  0           2914     5    9.298   0.00066
+pi_thin   deepseek-v4.1-flash  misleading-error True  True  0           3674     5    11.24   0.00087
+pi_thin   deepseek-v4.1-flash  taskflow         True  True  0          59585     7   28.762  0.010672
+pi_thin   deepseek-v4.1-flash  webcore          True  True  0          86810    17   417.06  0.041526
+pi_thin   glm-5.3-flash        add-feature      True  True  0          86270    13   553.26  0.033747
+pi_thin   glm-5.3-flash        build-a-cli      True  True  0           8758     6   51.849  0.002802
+pi_thin   glm-5.3-flash        fix-failing-test True  True  0           4021     4    10.77  0.000818
+pi_thin   glm-5.3-flash        make-ci-green    True  True  0           9477     6   21.707   0.00238
+pi_thin   glm-5.3-flash        make-it-run      True  True  0           4503     5   11.534  0.000962
+pi_thin   glm-5.3-flash        misleading-error True  True  0           6192     6   20.073  0.001446
+pi_thin   glm-5.3-flash        taskflow         True  True  0          40480    17   77.647  0.013459
+pi_thin   glm-5.3-flash        webcore          True  True  0         230495    44 1319.071  0.160413
+
+By harness/model (clean = completed and checker pass; timeout_pass = checker pass but not completed):
+  pi_stock  deepseek-v4.1-flash  clean=8/8 timeout_pass=0/8 tokens=224056 wall_s=466.0 cost=0.067781
+  pi_stock  glm-5.3-flash        clean=7/8 timeout_pass=0/8 tokens=161570 wall_s=1229.9 cost=0.057116
+  pi_thin   deepseek-v4.1-flash  clean=8/8 timeout_pass=0/8 tokens=174830 wall_s=505.0 cost=0.058839
+  pi_thin   glm-5.3-flash        clean=8/8 timeout_pass=0/8 tokens=390196 wall_s=2065.9 cost=0.216027
