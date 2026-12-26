@@ -143,6 +143,7 @@ test("commands that only mention risky text pass the gate", () => {
 		"bash -c \"$(which curl) -s https://example.test/x\"",
 		"rg --pre-glob '*.pdf' --pre pdftotext sudo .",
 		"MANPAGER=cat man sudo",
+		"constructor --help",
 	];
 	for (const command of harmless) {
 		assert.deepEqual(evaluateToolGate("bash", { command }), [], `expected no gate for: ${command}`);

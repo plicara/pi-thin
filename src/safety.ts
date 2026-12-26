@@ -139,12 +139,12 @@ const TEXT_COMMANDS = new Set([
 	"man", "whatis", "apropos", "which", "whereis", "type", "hash",
 ]);
 /** Options and variables that make a text command run a program. */
-const COMMAND_OPTIONS: Record<string, RegExp> = {
-	rg: /^--(?:pre|hostname-bin)(?:=|$)/,
-	ag: /^--pager(?:=|$)/,
-	ack: /^--pager(?:=|$)/,
-	man: /^(?:-P|-H(?=.)|--pager(?:=|$)|--html=|(?:MAN)?PAGER=)/,
-};
+const COMMAND_OPTIONS = new Map<string, RegExp>([
+	["rg", /^--(?:pre|hostname-bin)(?:=|$)/],
+	["ag", /^--pager(?:=|$)/],
+	["ack", /^--pager(?:=|$)/],
+	["man", /^(?:-P|-H(?=.)|--pager(?:=|$)|--html=|(?:MAN)?PAGER=)/],
+]);
 const SHELL_KEYWORDS = new Set(["if", "elif", "while", "until", "then", "else", "do", "!", "{", "time"]);
 /** Commands that run what is piped into them, besides shells and interpreters. */
 const JOB_RUNNER = /^(?:at|batch|crontab|parallel)$/;
@@ -173,7 +173,7 @@ function onlyHandlesText(segment: ShellSegment): boolean {
 
 /** Programs a text command is told to run, as in `rg --pre CMD` or `man -P CMD`. */
 function optionCommands(segment: ShellSegment): string[] {
-	const option = COMMAND_OPTIONS[basenameOf(segment.words[commandIndex(segment)] ?? "")];
+	const option = COMMAND_OPTIONS.get(basenameOf(segment.words[commandIndex(segment)] ?? ""));
 	if (!option) return [];
 	return segment.words.flatMap((word, i) => {
 		const match = option.exec(word)?.[0];
