@@ -12,6 +12,8 @@ export interface ShellSegment {
 	words: string[];
 	/** Files written by `>`, `>>`, `>|`, `&>`. */
 	writeTargets: string[];
+	/** Files and process substitutions read by `<`. */
+	readSources: string[];
 	/** Heredoc bodies fed to this command. */
 	heredocs: string[];
 }
@@ -45,7 +47,7 @@ class ShellParser {
 	parseList(closer: ")" | "`" | null): void {
 		const src = this.src;
 		let segments: ShellSegment[] = [];
-		let segment: ShellSegment = { words: [], writeTargets: [], heredocs: [] };
+		let segment: ShellSegment = { words: [], writeTargets: [], readSources: [], heredocs: [] };
 		let word = "";
 		let hasWord = false;
 		let redirect: "none" | "read" | "write" | "write-fd" = "none";
@@ -55,6 +57,7 @@ class ShellParser {
 		const endWord = () => {
 			if (!hasWord) return;
 			if (redirect === "none") segment.words.push(word);
+			else if (redirect === "read") segment.readSources.push(word);
 			else if (redirect === "write" || (redirect === "write-fd" && !/^(?:\d+|-)$/.test(word))) {
 				segment.writeTargets.push(word);
 			}
@@ -68,7 +71,7 @@ class ShellParser {
 			if (segment.words.length > 0 || segment.writeTargets.length > 0 || segment.heredocs.length > 0) {
 				segments.push(segment);
 			}
-			segment = { words: [], writeTargets: [], heredocs: [] };
+			segment = { words: [], writeTargets: [], readSources: [], heredocs: [] };
 		};
 		const endPipeline = () => {
 			endSegment();
@@ -177,7 +180,8 @@ class ShellParser {
 				endWord();
 				if (next === "(") {
 					this.pos += 1;
-					append(this.readSubstitution());
+					// Keep the `<`, so callers can tell it from a quoted subshell.
+					append(ch + this.readSubstitution());
 				} else if (src.startsWith("<<<", this.pos)) {
 					this.pos += 3;
 				} else if (src.startsWith("<<", this.pos)) {

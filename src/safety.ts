@@ -101,12 +101,24 @@ export function isProtectedPath(inputPath: string): boolean {
 }
 
 const REMOTE_SCRIPT_LABEL = "remote script to shell";
+const REMOTE_CODE_LABEL = "remote script to interpreter";
 const PROTECTED_WRITE_LABEL = "possible write/delete of protected path";
 const MAX_NESTING = 4;
 
 const SHELL_RUNNER = /^(?:(?:ba|z|da|k|fi|c|tc)?sh|eval|trap|watch|ssh|su)$/;
 const CODE_RUNNER =
 	/^(?:(?:python|node|deno|bun|perl|ruby|php|osascript)[\d.]*|psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|clickhouse(?:-client)?|mongosh)$/;
+/** Interpreters that run a program given on stdin. */
+const SCRIPT_RUNNER = /^(?:python|node|deno|bun|perl|ruby|php)[\d.]*$/;
+const DOWNLOADER = /^(?:curl|wget)$/;
+/** Commands that only search or print their arguments, so `grep sudo` is not a use of sudo. */
+const TEXT_COMMANDS = new Set([
+	"grep", "egrep", "fgrep", "rg", "ag", "ack", "echo", "printf", "cat", "head", "tail", "wc", "ls",
+	"man", "whatis", "apropos", "which", "whereis", "type", "hash",
+]);
+const SHELL_KEYWORDS = new Set(["if", "elif", "while", "until", "then", "else", "do", "!", "{", "time"]);
+/** Commands that run what is piped into them, besides shells and interpreters. */
+const JOB_RUNNER = /^(?:at|batch|crontab|parallel)$/;
 const WRITE_COMMANDS = new Set(["tee", "cp", "mv", "install", "truncate", "shred", "rm", "chmod", "chown"]);
 
 interface Findings {
@@ -118,8 +130,55 @@ function hasCommand(segment: ShellSegment, pattern: RegExp): boolean {
 	return segment.words.some((word) => pattern.test(basenameOf(word)));
 }
 
+/** Position of the command itself, after keywords and `NAME=value` prefixes. */
+function commandIndex(segment: ShellSegment): number {
+	return segment.words.findIndex((word) => !/^\w+=/.test(word) && !SHELL_KEYWORDS.has(word));
+}
+
+function onlyHandlesText(segment: ShellSegment): boolean {
+	const at = commandIndex(segment);
+	const command = segment.words[at] ?? "";
+	return TEXT_COMMANDS.has(basenameOf(command)) || (command === "command" && /^-[vV]$/.test(segment.words[at + 1] ?? ""));
+}
+
+/** A `$(…)`, backtick or `<(…)` word whose commands include a download. */
+function isDownload(word: string): boolean {
+	return /^(?:\$\(|`|<\()/.test(word) && parseShell(word).pipelines.flat().some((segment) => hasCommand(segment, DOWNLOADER));
+}
+
+/**
+ * `bash -c "$(curl …)"`, `bash <(curl …)`, `bash < <(curl …)`. A download that
+ * is only an argument of a script, as in `bash x.sh "$(curl …)"`, is data.
+ */
+function runsDownload(segment: ShellSegment, runner: number): boolean {
+	if (runner < 0) return false;
+	const args = segment.words.slice(runner + 1);
+	const script = args.findIndex((word) => !word.startsWith("-"));
+	return (
+		segment.readSources.some(isDownload) ||
+		args.some((word, i) => isDownload(word) && (i === script || /^-\w*[ce]$/.test(args[i - 1] ?? "")))
+	);
+}
+
+/** `python3` or `python3 -`, but not `python3 x.py`, `-c code` or `-m module`. */
+function runsStdin(segment: ShellSegment): boolean {
+	const runner = segment.words.findIndex((word) => SCRIPT_RUNNER.test(basenameOf(word)));
+	if (runner < 0) return false;
+	const args = segment.words.slice(runner + 1);
+	const script = args.find((word) => word === "-" || !word.startsWith("-"));
+	return script === undefined ? args.every((word) => /^-[A-Za-z]$/.test(word)) : script === "-";
+}
+
+function checkDownloads(segment: ShellSegment, findings: Findings): void {
+	const find = (pattern: RegExp) => segment.words.findIndex((word) => pattern.test(basenameOf(word)));
+	const at = commandIndex(segment);
+	const shell = segment.words[at] === "source" || segment.words[at] === "." ? at : find(SHELL_RUNNER);
+	if (runsDownload(segment, shell)) findings.labels.add(REMOTE_SCRIPT_LABEL);
+	if (runsDownload(segment, find(SCRIPT_RUNNER))) findings.labels.add(REMOTE_CODE_LABEL);
+}
+
 function runsScriptFile(segment: ShellSegment): boolean {
-	const command = segment.words.find((word) => !/^\w+=/.test(word)) ?? "";
+	const command = segment.words[commandIndex(segment)] ?? "";
 	return command === "source" || command === "." || command.startsWith("./") || command.endsWith(".sh");
 }
 
@@ -159,13 +218,23 @@ function inspect(command: string, findings: Findings, depth = 0): void {
 	for (const pipeline of pipelines) {
 		const feedsShell = pipeline.some((segment) => hasCommand(segment, SHELL_RUNNER));
 		const feedsCode = pipeline.some((segment) => hasCommand(segment, CODE_RUNNER));
-		const download = pipeline.findIndex((segment) => hasCommand(segment, /^(?:curl|wget)$/));
-		if (download >= 0 && pipeline.slice(download + 1).some((segment) => hasCommand(segment, SHELL_RUNNER))) {
-			findings.labels.add(REMOTE_SCRIPT_LABEL);
-		}
+		const download = pipeline.findIndex((segment) => hasCommand(segment, DOWNLOADER));
+		const fed = download >= 0 ? pipeline.slice(download + 1) : [];
+		if (fed.some((segment) => hasCommand(segment, SHELL_RUNNER))) findings.labels.add(REMOTE_SCRIPT_LABEL);
+		if (fed.some(runsStdin)) findings.labels.add(REMOTE_CODE_LABEL);
+		// Text that a shell, a job or a script written here may run is not just text.
+		const writesFile = pipeline.some(
+			(segment) => hasCommand(segment, /^tee$/) || segment.writeTargets.some((target) => target !== "/dev/null"),
+		);
+		const mayRunText =
+			feedsShell || feedsCode || pipeline.some((segment) => hasCommand(segment, JOB_RUNNER)) || (runsSomething && writesFile);
 
 		for (const segment of pipeline) {
-			applyRules(segment.words.map((word) => (/\s/.test(word) ? "QUOTED" : word)).join(" "), findings);
+			const textOnly = onlyHandlesText(segment);
+			if (!textOnly || mayRunText) {
+				applyRules(segment.words.map((word) => (/\s/.test(word) ? "QUOTED" : word)).join(" "), findings);
+			}
+			if (!textOnly) checkDownloads(segment, findings);
 			if (writesProtectedPath(segment)) findings.protectedWrite = true;
 
 			const quoted = segment.words.filter((word) => /\s/.test(word));
