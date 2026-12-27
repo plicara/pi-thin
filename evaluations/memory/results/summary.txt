@@ -1,0 +1,119 @@
+
+=== LongMemEval-oracle cross-session recall ===
+model                 harness   ok   time_s    input   cacheRd  output    cost$  tools
+deepseek-v4.1-flash   pi_stock  11/12    269.5   262299    607488   18642   0.0524  bash=68
+deepseek-v4.1-flash   pi_thin   12/12    199.2   221487    473600   17772   0.0453  bash=18, log_list=5, log_read=38, log_search=55
+glm-5.3-flash         pi_stock  12/12    189.2   139014    228480   11895   0.0337  bash=62, read=1
+glm-5.3-flash         pi_thin   11/12    131.2   101479    303520    7589   0.0281  bash=4, log_list=1, log_read=23, log_search=42
+
+Per task:
+model                 harness  task_id                 type                     ok  time_s   input  cacheRd   out   cost$  tools
+deepseek-v4.1-flash   pi_stock lme-6aeb4375            knowledge-update          Y    32.8   16477    42496  1472  0.0035  bash=6
+deepseek-v4.1-flash   pi_stock lme-830ce83f            knowledge-update          n    28.8   11765    35072  1446  0.0027  bash=5
+deepseek-v4.1-flash   pi_stock lme-89941a93            knowledge-update          Y    22.6   27672    78080  2136  0.0057  bash=6
+deepseek-v4.1-flash   pi_stock lme-945e3d21            knowledge-update          Y    19.6   10887    25600  1225  0.0024  bash=5
+deepseek-v4.1-flash   pi_stock lme-b5ef892d            multi-session             Y    17.4   32300    48384  1567  0.0059  bash=5
+deepseek-v4.1-flash   pi_stock lme-bbf86515            temporal-reasoning        Y    10.8    8619    14592   856  0.0019  bash=4
+deepseek-v4.1-flash   pi_stock lme-c4f10528            single-session-assistant  Y    10.3    7252    14336   698  0.0015  bash=4
+deepseek-v4.1-flash   pi_stock lme-e47becba            single-session-user       Y    20.9   29377    65280  1731  0.0056  bash=7
+deepseek-v4.1-flash   pi_stock lme-e831120c            multi-session             Y    18.3   31692    35840  1362  0.0057  bash=5
+deepseek-v4.1-flash   pi_stock lme-gpt4_2655b836       temporal-reasoning        Y    21.0   27757    83200  1958  0.0056  bash=8
+deepseek-v4.1-flash   pi_stock lme-gpt4_76048e76       temporal-reasoning        Y    36.2   13329    34560  1506  0.0030  bash=6
+deepseek-v4.1-flash   pi_stock lme-gpt4_d84a3211       multi-session             Y    30.9   45172   130048  2685  0.0088  bash=7
+deepseek-v4.1-flash   pi_thin  lme-6aeb4375            knowledge-update          Y     9.6    9229    12800   622  0.0018  log_read=2, log_search=4
+deepseek-v4.1-flash   pi_thin  lme-830ce83f            knowledge-update          Y    38.1   25801    88064  4458  0.0068  bash=2, log_list=1, log_read=7, log_search=10
+deepseek-v4.1-flash   pi_thin  lme-89941a93            knowledge-update          Y    16.6   30376    30720  1631  0.0056  log_list=1, log_read=3, log_search=8
+deepseek-v4.1-flash   pi_thin  lme-945e3d21            knowledge-update          Y    10.6    7477     7936   629  0.0015  log_read=4, log_search=2
+deepseek-v4.1-flash   pi_thin  lme-b5ef892d            multi-session             Y    13.6   14992    26880  1298  0.0031  bash=2, log_list=1, log_read=2, log_search=5
+deepseek-v4.1-flash   pi_thin  lme-bbf86515            temporal-reasoning        Y     9.5   15945    14848   962  0.0030  log_read=6, log_search=5
+deepseek-v4.1-flash   pi_thin  lme-c4f10528            single-session-assistant  Y     8.8    5300     4608   432  0.0011  log_read=3, log_search=2
+deepseek-v4.1-flash   pi_thin  lme-e47becba            single-session-user       Y     9.2    9702    14080   794  0.0020  log_list=1, log_read=2, log_search=3
+deepseek-v4.1-flash   pi_thin  lme-e831120c            multi-session             Y    12.4   11110    25600  1070  0.0024  bash=3, log_read=2, log_search=1
+deepseek-v4.1-flash   pi_thin  lme-gpt4_2655b836       temporal-reasoning        Y    23.1   29564    70400  1604  0.0056  bash=4, log_read=2, log_search=4
+deepseek-v4.1-flash   pi_thin  lme-gpt4_76048e76       temporal-reasoning        Y    17.1   22974    58880  1396  0.0045  log_read=5, log_search=8
+deepseek-v4.1-flash   pi_thin  lme-gpt4_d84a3211       multi-session             Y    30.6   39017   118784  2876  0.0079  bash=7, log_list=1, log_search=3
+glm-5.3-flash         pi_stock lme-6aeb4375            knowledge-update          Y    11.0   10696     7840   700  0.0022  bash=4
+glm-5.3-flash         pi_stock lme-830ce83f            knowledge-update          Y    16.9   11371    19040   995  0.0028  bash=8
+glm-5.3-flash         pi_stock lme-89941a93            knowledge-update          Y    10.8    7166     6720   681  0.0016  bash=3
+glm-5.3-flash         pi_stock lme-945e3d21            knowledge-update          Y     6.0    3302     4480   291  0.0008  bash=2
+glm-5.3-flash         pi_stock lme-b5ef892d            multi-session             Y    15.2    9884    14560  1041  0.0024  bash=4
+glm-5.3-flash         pi_stock lme-bbf86515            temporal-reasoning        Y    14.3    6883    11200   960  0.0018  bash=8
+glm-5.3-flash         pi_stock lme-c4f10528            single-session-assistant  Y     6.1    6061     4480   304  0.0012  bash=3
+glm-5.3-flash         pi_stock lme-e47becba            single-session-user       Y    37.9   23383    49280  2421  0.0062  bash=7, read=1
+glm-5.3-flash         pi_stock lme-e831120c            multi-session             Y     8.6    8700     7840   488  0.0018  bash=3
+glm-5.3-flash         pi_stock lme-gpt4_2655b836       temporal-reasoning        Y    28.4   12142    25760  1835  0.0035  bash=8
+glm-5.3-flash         pi_stock lme-gpt4_76048e76       temporal-reasoning        Y    12.9   13272    24640   739  0.0031  bash=5
+glm-5.3-flash         pi_stock lme-gpt4_d84a3211       multi-session             Y    21.0   26154    52640  1440  0.0062  bash=7
+glm-5.3-flash         pi_thin  lme-6aeb4375            knowledge-update          Y     6.0    6468     6720   350  0.0013  log_read=2, log_search=2
+glm-5.3-flash         pi_thin  lme-830ce83f            knowledge-update          Y     6.8    4952     4480   332  0.0010  log_read=1, log_search=2
+glm-5.3-flash         pi_thin  lme-89941a93            knowledge-update          Y     8.4    7182     6720   431  0.0015  log_read=2, log_search=3
+glm-5.3-flash         pi_thin  lme-945e3d21            knowledge-update          n     5.0    3620     3360   207  0.0007  log_read=1, log_search=1
+glm-5.3-flash         pi_thin  lme-b5ef892d            multi-session             Y     8.7    4202     6720   562  0.0011  log_read=2, log_search=2
+glm-5.3-flash         pi_thin  lme-bbf86515            temporal-reasoning        Y     5.7    4815     4480   297  0.0010  log_read=2, log_search=2
+glm-5.3-flash         pi_thin  lme-c4f10528            single-session-assistant  Y     3.3    2317     2240   133  0.0005  log_search=2
+glm-5.3-flash         pi_thin  lme-e47becba            single-session-user       Y     4.7    4155     4480   220  0.0009  log_read=1, log_search=2
+glm-5.3-flash         pi_thin  lme-e831120c            multi-session             Y    12.5    9970    19040   684  0.0024  log_read=3, log_search=5
+glm-5.3-flash         pi_thin  lme-gpt4_2655b836       temporal-reasoning        Y     7.6    7563     7840   383  0.0016  log_read=2, log_search=2
+glm-5.3-flash         pi_thin  lme-gpt4_76048e76       temporal-reasoning        Y     6.3    6769     5600   338  0.0014  log_read=1, log_search=3
+glm-5.3-flash         pi_thin  lme-gpt4_d84a3211       multi-session             Y    56.2   39466   231840  3652  0.0147  bash=4, log_list=1, log_read=6, log_search=16
+
+Answers:
+- deepseek-v4.1-flash pi_stock lme-6aeb4375 [PASS]: "You've tried **4** Korean restaurants in your city (as of Sept 30, 2023)."
+- deepseek-v4.1-flash pi_stock lme-830ce83f [FAIL]: 'Rachel moved to a new apartment in **Chicago**.'
+- deepseek-v4.1-flash pi_stock lme-89941a93 [PASS]: 'You currently own **4 bikes**: a road bike, mountain bike, commuter bike, and a recently purchased hybrid bike.'
+- deepseek-v4.1-flash pi_stock lme-945e3d21 [PASS]: 'Three times a week (as of your latest update in late November; earlier in August you’d mentioned twice a week).'
+- deepseek-v4.1-flash pi_stock lme-b5ef892d [PASS]: 'You spent **8 days** camping in the U.S. this year: **3 days in Big Sur** in early April and **5 days in Yellowstone** last month.'
+- deepseek-v4.1-flash pi_stock lme-bbf86515 [PASS]: '4 days. You participated in **Turbocharged Tuesdays on June 14**, four days before **Rack Fest on June 18**.'
+- deepseek-v4.1-flash pi_stock lme-c4f10528 [PASS]: "It's **Miss Bee Providore** — you had its Nasi Goreng (and chocolate brownie) on your list from our chat about restaurants around Cihampelas Walk."
+- deepseek-v4.1-flash pi_stock lme-e47becba [PASS]: 'You graduated with a **Bachelor’s degree in Business Administration, with a concentration in Marketing, from UC Berkeley**.'
+- deepseek-v4.1-flash pi_stock lme-e831120c [PASS]: '3.5 weeks total — 2 weeks for all 22 MCU movies plus 1.5 weeks for the main Star Wars films.'
+- deepseek-v4.1-flash pi_stock lme-gpt4_2655b836 [PASS]: 'The GPS system — it malfunctioned on March 22, and the dealership replaced the entire system.'
+- deepseek-v4.1-flash pi_stock lme-gpt4_76048e76 [PASS]: 'The **bike** — you had it repaired in mid-February, before washing the car on February 27.'
+- deepseek-v4.1-flash pi_stock lme-gpt4_d84a3211 [PASS]: '**$185 total** in bike-related expenses this year:\n\n- Bell Zephyr helmet: **$120**\n- Replacement chain: **$25**\n- Bike lights: **$40**\n\n(Excludes the planned bike rack, which hasn’t been purchased yet, and the flat-tire fix, which had no st'
+- deepseek-v4.1-flash pi_thin lme-6aeb4375 [PASS]: "You've tried **four** Korean restaurants in your city so far (as of 2023-09-30), up from three in August."
+- deepseek-v4.1-flash pi_thin lme-830ce83f [PASS]: 'Rachel moved back to the suburbs, after previously relocating to Chicago.'
+- deepseek-v4.1-flash pi_thin lme-89941a93 [PASS]: 'You currently own **four bikes**: a road bike, mountain bike, commuter bike, and a new hybrid bike.'
+- deepseek-v4.1-flash pi_thin lme-945e3d21 [PASS]: 'As of your most recent update (Nov 30), you attend yoga **three times a week** — up from twice a week back in August.'
+- deepseek-v4.1-flash pi_thin lme-b5ef892d [PASS]: 'You spent **8 days** camping in the U.S. this year: a 5-day trip to Yellowstone National Park in March and a 3-day solo trip to Big Sur in early April.'
+- deepseek-v4.1-flash pi_thin lme-bbf86515 [PASS]: '4 days.'
+- deepseek-v4.1-flash pi_thin lme-c4f10528 [PASS]: 'Miss Bee Providore — you planned to try their Nasi Goreng (and chocolate brownie) when you visited Cihampelas Walk.'
+- deepseek-v4.1-flash pi_thin lme-e47becba [PASS]: 'You graduated with a **Bachelor’s degree in Business Administration with a concentration in Marketing from UC Berkeley**.'
+- deepseek-v4.1-flash pi_thin lme-e831120c [PASS]: '3.5 weeks — 2 weeks for all 22 MCU movies plus 1.5 weeks for the main Star Wars films.'
+- deepseek-v4.1-flash pi_thin lme-gpt4_2655b836 [PASS]: 'The GPS system malfunctioned on March 22, shortly after your first service on March 15. It had to go back to the dealership, where they replaced the entire system.'
+- deepseek-v4.1-flash pi_thin lme-gpt4_76048e76 [PASS]: 'The **bike** — you had it repaired in mid-February (gears/shifting issue); your car care in February was the Corolla wash on February 27.'
+- deepseek-v4.1-flash pi_thin lme-gpt4_d84a3211 [PASS]: "You've spent **$185 total** on bike-related expenses this year:\n\n- Bell Zephyr helmet — $120 (April 10)\n- Replacement chain — $25 (April 20)\n- Bike lights — $40 (April 20)\n\n(Not counted: the planned Saris bike rack and Shimano pedals, since"
+- glm-5.3-flash pi_stock lme-6aeb4375 [PASS]: "**Four.** In your most recent mention (2023-09-30 session), you said you'd tried four different Korean restaurants in your city so far — up from three as of the 2023-08-11 session."
+- glm-5.3-flash pi_stock lme-830ce83f [PASS]: 'Rachel moved **back to the suburbs**. \n\nAccording to your May 26 session, she had earlier moved to a new apartment in the city (Chicago), but "just moved back to the suburbs again" — which is why you were looking for getaway spots not too f'
+- glm-5.3-flash pi_stock lme-89941a93 [PASS]: '**4 bikes** — you had three (road, mountain, commuter) as of Feb 2023, then added a hybrid bike, which was confirmed in the Oct 10, 2023 session ("Having four bikes…").'
+- glm-5.3-flash pi_stock lme-945e3d21 [PASS]: 'You attend yoga **three times a week** (Tuesday, Thursday, and Friday) — you mentioned it helps clear your head and manage anxiety/stress.'
+- glm-5.3-flash pi_stock lme-b5ef892d [PASS]: '**8 days.** Based on your session history, this year (2023) you had two US camping trips:\n\n- **Big Sur, CA** — 3-day solo camping trip (early April)\n- **Yellowstone National Park** — 5-day camping trip (last month, March)\n\nYour other 2023 t'
+- glm-5.3-flash pi_stock lme-bbf86515 [PASS]: '**4 days.** You participated in "Turbocharged Tuesdays" on June 14th, and "Rack Fest" was on June 18th (both mentioned in your session history).'
+- glm-5.3-flash pi_stock lme-c4f10528 [PASS]: 'It was **Miss Bee Providore** — their Nasi Goreng (served with prawn crackers and a fried egg on top) is the one you enjoyed. Enjoy your trip back to Bandung!'
+- glm-5.3-flash pi_stock lme-e47becba [PASS]: "You graduated with a **Bachelor's degree in Business Administration (concentration in Marketing) from UC Berkeley**, completed at age 25.\n\n(This is per your sessions on 5/21–5/23, where you also mention your marketing roles. One earlier ses"
+- glm-5.3-flash pi_stock lme-e831120c [PASS]: '**3.5 weeks total** — per your session history (May 21): the MCU marathon (all 22 films) took about **2 weeks**, and the Star Wars main-films marathon took **a week and a half**.'
+- glm-5.3-flash pi_stock lme-gpt4_2655b836 [PASS]: "The **GPS system issue on March 22** — a week after its first service (March 15). It had to go back to the dealership, which replaced the entire GPS system, and it's been working flawlessly since."
+- glm-5.3-flash pi_stock lme-gpt4_76048e76 [PASS]: '**The bike.** You took it in for repairs in mid-February (the gears were acting up), whereas the car care — washing your Corolla — happened later, on Monday, February 27th (the dealership checkup for the "check engine" light was in March).'
+- glm-5.3-flash pi_stock lme-gpt4_d84a3211 [PASS]: 'Based on your session history, here are the bike-related expenses mentioned since the start of 2023:\n\n- **Bell Zephyr helmet** (April 10): $120\n- **Chain replacement** (April 20 tune-up): $25\n- **New bike lights installed** (April 20): $40 '
+- glm-5.3-flash pi_thin lme-6aeb4375 [PASS]: "**Four** — in your most recent message (Sep 30) you said you'd tried four different Korean restaurants so far, up from the three you mentioned back in August."
+- glm-5.3-flash pi_thin lme-830ce83f [PASS]: 'Rachel moved back to the suburbs (the suburbs again) — per your most recent mention (May 26), just outside a major city, which the assistant took to be near Tampa.'
+- glm-5.3-flash pi_thin lme-89941a93 [PASS]: "**4 bikes** — road, mountain, commuter, and the hybrid you bought recently (confirmed in your Oct 10 trip-planning chat, where you said you'd have all four with you)."
+- glm-5.3-flash pi_thin lme-945e3d21 [FAIL]: 'Twice a week — you mentioned on Aug 11 that doing yoga twice a week has been helping you relax and focus.'
+- glm-5.3-flash pi_thin lme-b5ef892d [PASS]: '**8 days.**\n\nTwo camping trips in the US this year:\n- **3 days** — solo camping trip to Big Sur, CA (early April)\n- **5 days** — camping trip to Yellowstone National Park (last month)\n\n(Your February Moab trip involved driving and hiking on'
+- glm-5.3-flash pi_thin lme-bbf86515 [PASS]: '**4 days** — Turbocharged Tuesdays was on June 14th, and Rack Fest was on June 18th.'
+- glm-5.3-flash pi_thin lme-c4f10528 [PASS]: 'It was **Miss Bee Providore** — you were planning to try their Nasi Goreng when shopping at Cihampelas Walk.'
+- glm-5.3-flash pi_thin lme-e47becba [PASS]: "You graduated with a **Bachelor's degree in Business Administration, with a concentration in Marketing**, from the University of California, Berkeley (completed at age 25)."
+- glm-5.3-flash pi_thin lme-e831120c [PASS]: '**3.5 weeks total** — about **2 weeks** for all 22 MCU movies, plus **1.5 weeks** (a week and a half) for the main Star Wars films, per your May 21 session.'
+- glm-5.3-flash pi_thin lme-gpt4_2655b836 [PASS]: 'A GPS system failure — it happened on 3/22 (a week after the March 15th first service), and you had to take it back to the dealership, where they replaced the entire GPS system.'
+- glm-5.3-flash pi_thin lme-gpt4_76048e76 [PASS]: "The bike. You had it repaired in mid-February (gear issues), while the car (your Corolla) wasn't washed until Monday, February 27th."
+- glm-5.3-flash pi_thin lme-gpt4_d84a3211 [PASS]: "I found all bike-related spending recorded in your session history. Here's what I verified:\n\n**Total bike expenses since Jan 1: $185**\n\n- **Bell Zephyr helmet** — $120 (bought April 10 at the bike shop downtown)\n- **Chain replacement** — $2"
+
+=== Forced-compaction recall ===
+model                 harness   ok comp   t1_s   t2_s step1_in step2_in comp_in  cacheRd   out    cost$  step2_tools
+deepseek-v4.1-flash   pi_stock   Y    0    2.5    2.0    40652      254       0    41472   101   0.0063
+    summary_has_both_partners=False answer='kestrel_ledger_4a9c.py, saffron_router_e2b7.py'
+deepseek-v4.1-flash   pi_thin    Y    1   23.5    6.4    40725    21804   20137    45056  3052   0.0144  log_read=1, log_search=1
+    summary_has_both_partners=False answer='src/ui/kestrel_ledger_4a9c.py, src/ingest/saffron_router_e2b7.py'
+glm-5.3-flash         pi_stock   Y    0    2.3    2.1    40838      576       0    40320   142   0.0075
+    summary_has_both_partners=False answer='kestrel_ledger_4a9c.py, saffron_router_e2b7.py'
+glm-5.3-flash         pi_thin    Y    1   32.0   19.6    40667    24287   20105    42560  3850   0.0160  log_read=1, log_search=1
+    summary_has_both_partners=False answer='kestrel_ledger_4a9c.py, saffron_router_e2b7.py'

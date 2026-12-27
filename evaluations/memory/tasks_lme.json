@@ -1,0 +1,158 @@
+{
+  "tasks": [
+    {
+      "id": "lme-gpt4_2655b836",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "gpt4_2655b836",
+      "question_type": "temporal-reasoning",
+      "question": "What was the first issue I had with my new car after its first service?",
+      "question_date": "2023/04/10 (Mon) 23:07",
+      "expected_answer": "GPS system not functioning correctly",
+      "accept": [
+        "\\bgps\\b"
+      ]
+    },
+    {
+      "id": "lme-gpt4_76048e76",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "gpt4_76048e76",
+      "question_type": "temporal-reasoning",
+      "question": "Which vehicle did I take care of first in February, the bike or the car?",
+      "question_date": "2023/03/10 (Fri) 23:15",
+      "expected_answer": "bike",
+      "accept": [
+        "\\b(?:bike|bicycle)\\b"
+      ]
+    },
+    {
+      "id": "lme-bbf86515",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "bbf86515",
+      "question_type": "temporal-reasoning",
+      "question": "How many days before the 'Rack Fest' did I participate in the 'Turbocharged Tuesdays' event?",
+      "question_date": "2023/06/28 (Wed) 20:07",
+      "expected_answer": "4 days.",
+      "accept": [
+        "\\b4\\s*days?\\b",
+        "\\bfour\\s+days?\\b"
+      ]
+    },
+    {
+      "id": "lme-b5ef892d",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "b5ef892d",
+      "question_type": "multi-session",
+      "question": "How many days did I spend on camping trips in the United States this year?",
+      "question_date": "2023/04/29 (Sat) 22:31",
+      "expected_answer": "8 days.",
+      "accept": [
+        "\\b(?:8|eight)\\s*days?\\b"
+      ]
+    },
+    {
+      "id": "lme-e831120c",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "e831120c",
+      "question_type": "multi-session",
+      "question": "How many weeks did it take me to watch all the Marvel Cinematic Universe movies and the main Star Wars films?",
+      "question_date": "2023/05/30 (Tue) 08:15",
+      "expected_answer": "3.5 weeks",
+      "accept": [
+        "3\\.5\\s*weeks?",
+        "three\\s+and\\s+a\\s+half\\s+weeks?",
+        "3\\s+1/2\\s*weeks?",
+        "3\\s*½\\s*weeks?"
+      ]
+    },
+    {
+      "id": "lme-gpt4_d84a3211",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "gpt4_d84a3211",
+      "question_type": "multi-session",
+      "question": "How much total money have I spent on bike-related expenses since the start of the year?",
+      "question_date": "2023/05/05 (Fri) 19:59",
+      "expected_answer": "$185",
+      "accept": [
+        "\\$?\\s*185\\b"
+      ],
+      "reject": [
+        "\\$\\s*65\\b"
+      ]
+    },
+    {
+      "id": "lme-6aeb4375",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "6aeb4375",
+      "question_type": "knowledge-update",
+      "question": "How many Korean restaurants have I tried in my city?",
+      "question_date": "2023/10/08 (Sun) 21:51",
+      "expected_answer": "four",
+      "accept": [
+        "\\b(?:4|four)\\b"
+      ]
+    },
+    {
+      "id": "lme-830ce83f",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "830ce83f",
+      "question_type": "knowledge-update",
+      "question": "Where did Rachel move to after her recent relocation?",
+      "question_date": "2023/06/24 (Sat) 08:50",
+      "expected_answer": "the suburbs",
+      "accept": [
+        "\\bsuburbs?\\b"
+      ],
+      "reject": [
+        "^\\W*chicago\\b"
+      ]
+    },
+    {
+      "id": "lme-89941a93",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "89941a93",
+      "question_type": "knowledge-update",
+      "question": "How many bikes do I currently own?",
+      "question_date": "2023/10/29 (Sun) 15:48",
+      "expected_answer": "4",
+      "accept": [
+        "\\b(?:4|four)\\b"
+      ]
+    },
+    {
+      "id": "lme-945e3d21",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "945e3d21",
+      "question_type": "knowledge-update",
+      "question": "How often do I attend yoga classes to help with my anxiety?",
+      "question_date": "2023/12/25 (Mon) 05:30",
+      "expected_answer": "Three times a week.",
+      "accept": [
+        "\\b(?:3|three)\\s+times\\s+(?:a|per)\\s+week\\b"
+      ]
+    },
+    {
+      "id": "lme-e47becba",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "e47becba",
+      "question_type": "single-session-user",
+      "question": "What degree did I graduate with?",
+      "question_date": "2023/05/23 (Tue) 19:11",
+      "expected_answer": "Business Administration",
+      "accept": [
+        "business\\s+administration"
+      ]
+    },
+    {
+      "id": "lme-c4f10528",
+      "benchmark": "longmemeval-oracle",
+      "question_id": "c4f10528",
+      "question_type": "single-session-assistant",
+      "question": "I'm planning to visit Bandung again and I was wondering if you could remind me of the name of that restaurant in Cihampelas Walk that serves a great Nasi Goreng?",
+      "question_date": "2023/05/25 (Thu) 15:43",
+      "expected_answer": "Miss Bee Providore",
+      "accept": [
+        "miss\\s+bee"
+      ]
+    }
+  ]
+}

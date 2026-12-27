@@ -1,0 +1,10 @@
+# Local-only evaluation data, logs, transcripts and caches
+memory/data/
+memory/logs/
+memory/transcripts/
+memory/results/smoke/
+openbench/logs/
+openbench/transcripts/
+*.lock
+__pycache__/
+*.pyc
