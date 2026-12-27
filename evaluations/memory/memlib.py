@@ -452,8 +452,11 @@ def write_transcript(path: Path, header_lines: list[str], events: list[dict], ex
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
 
-def score_text(text: str, accept_patterns: list[str]) -> tuple[bool, str | None]:
+def score_text(text: str, accept_patterns: list[str], reject_patterns: list[str] | tuple = ()) -> tuple[bool, str | None]:
     if not text:
+        return False, None
+    # A wrong answer can still mention the right one.
+    if any(re.search(pat, text, re.IGNORECASE) for pat in reject_patterns):
         return False, None
     for pat in accept_patterns:
         try:

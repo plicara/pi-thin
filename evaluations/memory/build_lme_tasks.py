@@ -16,7 +16,7 @@ CURATED = [
     ("gpt4_76048e76", [r"\b(?:bike|bicycle)\b"]),
     ("bbf86515", [r"\b4\s*days?\b", r"\bfour\s+days?\b"]),
     ("b5ef892d", [r"\b(?:8|eight)\s*days?\b"]),
-    ("e831120c", [r"3\.5\s*weeks?", r"three\s+and\s+a\s+half\s+weeks?", r"3\s+1/2\s*weeks?"]),
+    ("e831120c", [r"3\.5\s*weeks?", r"three\s+and\s+a\s+half\s+weeks?", r"3\s+1/2\s*weeks?", r"3\s*½\s*weeks?"]),
     ("gpt4_d84a3211", [r"\$?\s*185\b"]),
     ("6aeb4375", [r"\b(?:4|four)\b"]),
     ("830ce83f", [r"\bsuburbs?\b"]),
@@ -25,6 +25,12 @@ CURATED = [
     ("e47becba", [r"business\s+administration"]),
     ("c4f10528", [r"miss\s+bee"]),
 ]
+
+# Wrong headline answers seen in runs that also mentioned the right one.
+REJECT = {
+    "gpt4_d84a3211": [r"\$\s*65\b"],  # leaves out the $120 helmet
+    "830ce83f": [r"^\W*chicago\b"],  # the move before the latest one
+}
 
 
 def main():
@@ -47,6 +53,7 @@ def main():
             "question_date": row["question_date"],
             "expected_answer": row["answer"],
             "accept": accept,
+            **({"reject": REJECT[qid]} if qid in REJECT else {}),
         })
     out = ROOT / "tasks_lme.json"
     out.write_text(json.dumps({"tasks": tasks}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

@@ -184,7 +184,7 @@ def run_one(task, harness, args, oracle_by_id, pool, out_path, transcripts_dir, 
             live=not args.quiet, label=label, extra_args=extra_args,
             fake_now=question_dt,
         )
-        correct, matched = memlib.score_text(result["final_text"], task["accept"])
+        correct, matched = memlib.score_text(result["final_text"], task["accept"], task.get("reject", []))
         ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
         tool_summary = {}
         for c in result["tool_calls"]:

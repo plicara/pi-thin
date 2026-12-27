@@ -21,10 +21,14 @@ context cap compacts older history.
   batches, ~41k tokens), resumes it for an "OK" turn to trigger `--thin-context
   30000` compaction, then resumes it again and asks for a detail planted only
   in batch 007. Checks that the compaction summary does not contain the answer.
+- `run_long_eval.py` — seeds one ~460k-token session, then asks eight questions
+  in a row. Compares stock Pi with pi-thin at its default 400k limit and at
+  1M (`--limits stock,400k,1000k`).
 - `summarize_memory.py` — per-task and per-harness tables; dedupes last row per key.
 - `results/lme-{glm,deepseek}-t1.jsonl` — 24 rows each (12 tasks × 2 harnesses).
 - `results/compaction-{glm,deepseek}-t1.jsonl` — 2 rows each.
-- `results/summary.txt` — generated summary.
+- `results/long-{glm,deepseek}.jsonl` — 9 rows each (3 limits × 3 trials).
+- `results/summary.txt` — generated summary of the recall and forced-compaction runs.
 - Local smoke runs, logs, and transcripts are gitignored and not committed; the official results above are included.
 
 ## Reproduce
@@ -49,6 +53,9 @@ python3 run_compaction_eval.py \
   --debug-log logs/compaction-glm-t1.log
 
 python3 summarize_memory.py
+
+python3 run_long_eval.py --model glm-5.3-flash --trials 3 \
+  --results results/long-glm.jsonl
 ```
 
 ## Trust / smoke findings that changed the implementation
@@ -133,6 +140,41 @@ Live smoke testing caught several things code review alone would not:
   extra input tokens for the compaction summary and is slower; the forced 30k
   cap is what makes it compact. At the default 400k cap this small session would
   not trigger compaction.
+
+- So this test shows that dropped details can be recovered, not what the 400k
+  default costs or saves. See the next section for that.
+
+### Long session at the real limit (1,150 batches ≈ 460k tokens, 8 questions, 3 trials)
+
+| model | limit | correct | compactions | first turn s | s / question | est. cost / session |
+|---|---|---:|---:|---:|---:|---:|
+| DeepSeek | stock | 24/24 | 0 | 9.7 | 3.9 | $0.081 |
+| DeepSeek | 400k | 24/24 | 1 | 26.0 | 3.9 | $0.143 |
+| DeepSeek | 1000k | 24/24 | 0 | 5.8 | 4.8 | $0.082 |
+| GLM | stock | 24/24 | 0 | 17.6 | 3.2 | $0.189 |
+| GLM | 400k | 24/24 | 1 | 53.5 | 3.8 | $0.151 |
+| GLM | 1000k | 24/24 | 0 | 22.9 | 4.3 | $0.189 |
+
+- Compacting at 400k lost no answers. The summary kept the plain facts, and the
+  model recovered exact file names with `log_search` + `log_read`.
+- The compaction costs about $0.07 once and leaves a ~22k-token context. At
+  catalog prices it pays off after about 5 more questions on GLM and about 85 on
+  DeepSeek, whose cached input is far cheaper.
+- The filler is repetitive, so the planted facts stand out to the summarizer. A
+  real session is a harder test. Nothing here goes past 1M tokens, where stock Pi
+  has to compact too.
+- These runs used the `log_search` change in #7, on Linux, with a mount namespace
+  standing in for `sandbox-exec`.
+
+## Scoring notes
+
+- A repeat run (3 trials) turned up two gaps in the patterns, now fixed: "3½ weeks"
+  was marked wrong, and two wrong headline answers passed because they also
+  mentioned the right one (`reject` in `tasks_lme.json`). The committed recall
+  results score the same as before.
+- Runs use temporary folders named `memeval_*`. In that repeat run DeepSeek twice
+  guessed from the name that it was being tested and searched the disk for the
+  question. Keep the sandbox on.
 
 ## Caveats
 

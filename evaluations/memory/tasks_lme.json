@@ -60,7 +60,8 @@
       "accept": [
         "3\\.5\\s*weeks?",
         "three\\s+and\\s+a\\s+half\\s+weeks?",
-        "3\\s+1/2\\s*weeks?"
+        "3\\s+1/2\\s*weeks?",
+        "3\\s*½\\s*weeks?"
       ]
     },
     {
@@ -73,6 +74,9 @@
       "expected_answer": "$185",
       "accept": [
         "\\$?\\s*185\\b"
+      ],
+      "reject": [
+        "\\$\\s*65\\b"
       ]
     },
     {
@@ -97,6 +101,9 @@
       "expected_answer": "the suburbs",
       "accept": [
         "\\bsuburbs?\\b"
+      ],
+      "reject": [
+        "^\\W*chicago\\b"
       ]
     },
     {
