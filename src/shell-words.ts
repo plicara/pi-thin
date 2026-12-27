@@ -10,15 +10,10 @@
 export interface ShellSegment {
 	/** Words with quotes removed. A word containing whitespace was quoted or substituted. */
 	words: string[];
-	/**
-	 * For each word, the `$(…)`, backtick and `<(…)` parts this shell expands.
-	 * Single-quoted or escaped ones are left out: they are still only text.
-	 */
-	expansions: string[][];
 	/** Files written by `>`, `>>`, `>|`, `&>`. */
 	writeTargets: string[];
-	/** Substitutions whose output reaches stdin through `<`, `<<<` or a heredoc. */
-	stdin: string[];
+	/** Files and process substitutions read by `<`. */
+	readSources: string[];
 	/** Heredoc bodies fed to this command. */
 	heredocs: string[];
 }
@@ -38,10 +33,6 @@ interface PendingHeredoc {
 
 const WORD_BREAK = /[\s;&|<>()]/;
 
-function emptySegment(): ShellSegment {
-	return { words: [], expansions: [], writeTargets: [], stdin: [], heredocs: [] };
-}
-
 class ShellParser {
 	private pos = 0;
 	private src: string;
@@ -56,30 +47,23 @@ class ShellParser {
 	parseList(closer: ")" | "`" | null): void {
 		const src = this.src;
 		let segments: ShellSegment[] = [];
-		let segment = emptySegment();
+		let segment: ShellSegment = { words: [], writeTargets: [], readSources: [], heredocs: [] };
 		let word = "";
 		let hasWord = false;
-		let expanded: string[] = [];
-		let redirect: "none" | "read" | "here-string" | "write" | "write-fd" = "none";
+		let redirect: "none" | "read" | "write" | "write-fd" = "none";
 		let parenDepth = 0;
 		let pending: PendingHeredoc[] = [];
 
 		const endWord = () => {
 			if (!hasWord) return;
-			if (redirect === "none" || redirect === "here-string") {
-				segment.words.push(word);
-				segment.expansions.push(expanded);
-				if (redirect === "here-string") segment.stdin.push(...expanded);
-			} else if (redirect === "read") {
-				// `< <(…)` reads the output; `< "$(…)"` only names a file.
-				segment.stdin.push(...expanded.filter((text) => text.startsWith("<(")));
-			} else if (redirect === "write" || (redirect === "write-fd" && !/^(?:\d+|-)$/.test(word))) {
+			if (redirect === "none") segment.words.push(word);
+			else if (redirect === "read") segment.readSources.push(word);
+			else if (redirect === "write" || (redirect === "write-fd" && !/^(?:\d+|-)$/.test(word))) {
 				segment.writeTargets.push(word);
 			}
 			redirect = "none";
 			word = "";
 			hasWord = false;
-			expanded = [];
 		};
 		const endSegment = () => {
 			endWord();
@@ -87,7 +71,7 @@ class ShellParser {
 			if (segment.words.length > 0 || segment.writeTargets.length > 0 || segment.heredocs.length > 0) {
 				segments.push(segment);
 			}
-			segment = emptySegment();
+			segment = { words: [], writeTargets: [], readSources: [], heredocs: [] };
 		};
 		const endPipeline = () => {
 			endSegment();
@@ -97,10 +81,6 @@ class ShellParser {
 		const append = (text: string) => {
 			word += text;
 			hasWord = true;
-		};
-		const appendExpansion = (text: string) => {
-			append(text);
-			expanded.push(text);
 		};
 
 		while (this.pos < src.length) {
@@ -122,7 +102,7 @@ class ShellParser {
 				continue;
 			}
 			if (ch === '"') {
-				append(this.readDoubleQuoted(expanded));
+				append(this.readDoubleQuoted());
 				continue;
 			}
 			if (ch === "$" && next === "'") {
@@ -131,7 +111,7 @@ class ShellParser {
 				continue;
 			}
 			if ((ch === "$" && next === "(") || ch === "`") {
-				appendExpansion(this.readSubstitution());
+				append(this.readSubstitution());
 				continue;
 			}
 			if (ch === "\n") {
@@ -181,12 +161,6 @@ class ShellParser {
 				}
 				this.pos += 1;
 				parenDepth += 1;
-				if (hasWord && /^\w+\+?=$/.test(word)) {
-					// `list=(…)` holds data, not a subshell.
-					append("(");
-					endWord();
-					continue;
-				}
 				endPipeline();
 				continue;
 			}
@@ -207,10 +181,9 @@ class ShellParser {
 				if (next === "(") {
 					this.pos += 1;
 					// Keep the `<`, so callers can tell it from a quoted subshell.
-					appendExpansion(ch + this.readSubstitution());
+					append(ch + this.readSubstitution());
 				} else if (src.startsWith("<<<", this.pos)) {
 					this.pos += 3;
-					redirect = "here-string";
 				} else if (src.startsWith("<<", this.pos)) {
 					this.pos += 2;
 					const doc = this.readHeredocStart(segment);
@@ -257,8 +230,7 @@ class ShellParser {
 		return this.unterminated();
 	}
 
-	/** Substitutions found inside are also added to `expanded`. */
-	private readDoubleQuoted(expanded: string[]): string {
+	private readDoubleQuoted(): string {
 		const src = this.src;
 		let text = "";
 		this.pos += 1;
@@ -273,9 +245,7 @@ class ShellParser {
 				if (next !== "\n") text += '"\\$`'.includes(next) ? next : `\\${next}`;
 				this.pos += 2;
 			} else if ((ch === "$" && next === "(") || ch === "`") {
-				const substitution = this.readSubstitution();
-				text += substitution;
-				expanded.push(substitution);
+				text += this.readSubstitution();
 			} else {
 				text += ch;
 				this.pos += 1;
@@ -358,7 +328,6 @@ class ShellParser {
 			for (const match of body.matchAll(/(?<!\\)(?:\$\(([^)]*)\)|`([^`]*)`)/g)) {
 				const nested = parseShell(match[1] ?? match[2] ?? "");
 				this.pipelines.push(...nested.pipelines);
-				doc.segment.stdin.push(match[0]);
 			}
 		}
 	}

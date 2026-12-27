@@ -108,81 +108,16 @@ const MAX_NESTING = 4;
 const SHELL_RUNNER = /^(?:(?:ba|z|da|k|fi|c|tc)?sh|eval|trap|watch|ssh|su)$/;
 const CODE_RUNNER =
 	/^(?:(?:python|node|deno|bun|perl|ruby|php|osascript)[\d.]*|psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|clickhouse(?:-client)?|mongosh)$/;
-/** Shells and builtins that treat every argument as code. */
-const ARGUMENT_RUNNER = /^(?:eval|trap|watch|ssh|su)$/;
-/**
- * Options that decide where a program comes from. `value`: the next word is the
- * option's value. `code`: says what to run. `stdin`: read it from stdin.
- * `info`: print something and exit.
- */
-interface ProgramOptions {
-	value: RegExp;
-	code?: RegExp;
-	stdin?: RegExp;
-	info: RegExp;
-}
 /** Interpreters that run a program given on stdin. */
-const SCRIPT_RUNNERS: Array<ProgramOptions & { name: RegExp }> = [
-	{
-		name: /^python[\d.]*$/,
-		value: /^(?:-\w*[WX]|--check-hash-based-pycs)$/,
-		code: /^-(?![WX])\w*[cm]/,
-		info: /^(?:-V+|-h|--version|--help)$/, // `-v` is verbose, and still runs stdin.
-	},
-	{
-		name: /^(?:node|deno|bun)[\d.]*$/,
-		value: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|conditions|input-type))$/,
-		code: /^(?:-\w*[ep]|--(?:eval|print|check|test|run)(?![\w-]))/,
-		info: /^(?:-[vVh]|--version|--help)$/,
-	},
-	{ name: /^perl[\d.]*$/, value: /^-I$/, code: /^-(?![IMm])\w*[eE]/, info: /^(?:-[vVh]|--version|--help)$/ },
-	{ name: /^ruby[\d.]*$/, value: /^-[CEIr]$/, code: /^-(?![CEIr])\w*e/, info: /^(?:-[vh]|--version|--help)$/ },
-	{ name: /^php[\d.]*$/, value: /^-[cdz]$/, code: /^-[rRBFf]/, info: /^(?:-[vhim]|--version|--help)$/ },
-];
-/** `bash -o pipefail -c CODE`: the code is the first word that is not an option, so `-c` needs no rule. */
-const SHELL_OPTIONS: ProgramOptions = {
-	value: /^(?:[-+]\w*[oO]|--(?:rcfile|init-file))$/,
-	stdin: /^-\w*s$/,
-	info: /^--(?:version|help)$/,
-};
-const STDIN_PATH = /^(?:-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/;
-/** Commands that start the command after their own options, and which of those take a value. */
-const LAUNCHERS = new Map<string, { value: RegExp; operands?: number }>([
-	["sudo", { value: /^(?:-[CDghpRrTtUu]|--(?:user|group|chdir|host|prompt))$/ }],
-	["doas", { value: /^-[Cu]$/ }],
-	["env", { value: /^(?:-[Cu]|--(?:unset|chdir))$/ }],
-	["exec", { value: /^-a$/ }],
-	["command", { value: /^(?!)/ }],
-	["nice", { value: /^(?:-n|--adjustment)$/ }],
-	["ionice", { value: /^-[cn]$/ }],
-	["nohup", { value: /^(?!)/ }],
-	["setsid", { value: /^(?!)/ }],
-	["stdbuf", { value: /^-[eio]$/ }],
-	["timeout", { value: /^(?:-[ks]|--(?:signal|kill-after))$/, operands: 1 }],
-	["xargs", { value: /^(?:-[adEILnPs]|--(?:arg-file|delimiter|max-args|max-procs|max-lines|replace))$/ }],
-	["chroot", { value: /^(?!)/, operands: 1 }],
-]);
+const SCRIPT_RUNNER = /^(?:python|node|deno|bun|perl|ruby|php)[\d.]*$/;
 const DOWNLOADER = /^(?:curl|wget)$/;
 /** Commands that only search or print their arguments, so `grep sudo` is not a use of sudo. */
 const TEXT_COMMANDS = new Set([
 	"grep", "egrep", "fgrep", "rg", "ag", "ack", "echo", "printf", "cat", "head", "tail", "wc", "ls",
 	"man", "whatis", "apropos", "which", "whereis", "type", "hash",
 ]);
-/** Commands that treat what they read as data, so in `jq bash` or `tar -C node` the last word is only an argument. */
-const DATA_COMMANDS = new Set([
-	...TEXT_COMMANDS, "jq", "yq", "git", "gh", "sort", "uniq", "cut", "tr", "sed", "awk", "gawk", "tee", "tar", "bsdtar", "unzip",
-	"gzip", "gunzip", "zcat", "xz", "base64", "shasum", "sha256sum", "md5sum", "diff", "less", "more", "bat", "pygmentize", "column",
-	"dd", "cp", "mv", "install",
-]);
-/** Data commands whose names are also common users, containers or subcommands, as in `gosu git bash`. */
-const AMBIGUOUS_NAME = /^(?:git|gh|install)$/;
-/** Options and variables that make a text command run a program. */
-const COMMAND_OPTIONS = new Map<string, RegExp>([
-	["rg", /^--(?:pre|hostname-bin)(?:=|$)/],
-	["ag", /^--pager(?:=|$)/],
-	["ack", /^--pager(?:=|$)/],
-	["man", /^(?:-P|-H(?=.)|--pager(?:=|$)|--html=|(?:MAN)?PAGER=)/],
-]);
+/** Commands that read piped input as data, so in `… | tar -C node` the last word is only an argument. */
+const DATA_COMMANDS = /^(?:jq|tar|tee|sort|sed|awk|git)$/;
 const SHELL_KEYWORDS = new Set(["if", "elif", "while", "until", "then", "else", "do", "!", "{", "time"]);
 /** Commands that run what is piped into them, besides shells and interpreters. */
 const JOB_RUNNER = /^(?:at|batch|crontab|parallel)$/;
@@ -197,10 +132,9 @@ function hasCommand(segment: ShellSegment, pattern: RegExp): boolean {
 	return segment.words.some((word) => pattern.test(basenameOf(word)));
 }
 
-/** Position of the command itself, after keywords and `NAME=value` prefixes; -1 if there is none. */
+/** Position of the command itself, after keywords and `NAME=value` prefixes. */
 function commandIndex(segment: ShellSegment): number {
-	const at = segment.words.findIndex((word) => !/^\w+=/.test(word) && !SHELL_KEYWORDS.has(word));
-	return at > 0 && segment.words[at - 1].endsWith("=(") ? -1 : at;
+	return segment.words.findIndex((word) => !/^\w+=/.test(word) && !SHELL_KEYWORDS.has(word));
 }
 
 function onlyHandlesText(segment: ShellSegment): boolean {
@@ -209,225 +143,45 @@ function onlyHandlesText(segment: ShellSegment): boolean {
 	return TEXT_COMMANDS.has(basenameOf(command)) || (command === "command" && /^-[vV]$/.test(segment.words[at + 1] ?? ""));
 }
 
-/** Programs a text command is told to run, as in `rg --pre CMD` or `man -P CMD`. */
-function optionCommands(segment: ShellSegment): string[] {
-	const option = COMMAND_OPTIONS.get(basenameOf(segment.words[commandIndex(segment)] ?? ""));
-	if (!option) return [];
-	return segment.words.flatMap((word, i) => {
-		const match = option.exec(word)?.[0];
-		if (match === undefined) return [];
-		return match === word && !match.endsWith("=") ? (segment.words[i + 1] ?? []) : word.slice(match.length);
-	});
+/** False when piped input is only searched, printed, unpacked or filtered. */
+function mayRunInput(segment: ShellSegment): boolean {
+	return !onlyHandlesText(segment) && !DATA_COMMANDS.test(basenameOf(segment.words[commandIndex(segment)] ?? ""));
 }
 
-/** A `$(…)`, backtick or `<(…)` substitution whose commands include a download. */
-function isDownload(substitution: string): boolean {
+/** A `$(…)`, backtick or `<(…)` word whose commands include a download. */
+function isDownload(word: string): boolean {
+	return /^(?:\$\(|`|<\()/.test(word) && parseShell(word).pipelines.flat().some((segment) => hasCommand(segment, DOWNLOADER));
+}
+
+/**
+ * `bash -c "$(curl …)"`, `bash <(curl …)`, `bash < <(curl …)`. A download that
+ * is only an argument of a script, as in `bash x.sh "$(curl …)"`, is data.
+ */
+function runsDownload(segment: ShellSegment, runner: number): boolean {
+	if (runner < 0) return false;
+	const args = segment.words.slice(runner + 1);
+	const script = args.findIndex((word) => !word.startsWith("-"));
 	return (
-		/^(?:\$\(|`|<\()/.test(substitution) &&
-		parseShell(substitution)
-			.pipelines.flat()
-			.some((segment) => hasCommand(segment, DOWNLOADER) && !onlyHandlesText(segment))
+		(script < 0 && segment.readSources.some(isDownload)) ||
+		args.some((word, i) => isDownload(word) && (i === script || /^-\w*[ce]$/.test(args[i - 1] ?? "")))
 	);
 }
 
-/** True when a command downloads, or is given downloaded text it may pass on. */
-function outputsDownload(segment: ShellSegment): boolean {
-	return hasCommand(segment, DOWNLOADER) || [...segment.expansions.flat(), ...segment.stdin].some(isDownload);
+/** `python3` or `python3 -`, but not `python3 x.py`, `-c code` or `-m module`. */
+function runsStdin(segment: ShellSegment): boolean {
+	const runner = segment.words.findIndex((word) => SCRIPT_RUNNER.test(basenameOf(word)));
+	if (runner < 0) return false;
+	const args = segment.words.slice(runner + 1);
+	const script = args.find((word) => word === "-" || !word.startsWith("-"));
+	return script === undefined ? args.every((word) => /^-[A-Za-z]$/.test(word)) : script === "-";
 }
 
-/** Where a shell or interpreter takes its program from. */
-interface Program {
-	/** Index of the word that holds or names it. */
-	source: number | "stdin";
-	/** The word names a script file, so stdin is only data for it. */
-	isFile: boolean;
-}
-
-/** The program of the runner at `runner`, or undefined when it only prints, say, its version. */
-function programOf(segment: ShellSegment, runner: number, options: ProgramOptions): Program | undefined {
-	const { words } = segment;
-	let fromStdin = false;
-	let isFile = true;
-	for (let i = runner + 1; i < words.length; i += 1) {
-		const word = words[i];
-		if (STDIN_PATH.test(word)) break;
-		if (options.info.test(word)) return undefined;
-		if (options.stdin?.test(word)) fromStdin = true;
-		if (options === SHELL_OPTIONS && /^-\w*c\w*$/.test(word)) isFile = false;
-		if (options.value.test(word)) {
-			i += 1;
-			continue;
-		}
-		const code = options.code?.exec(word)?.[0];
-		// `-c CODE` or `--eval CODE`, against `-cCODE` or `--eval=CODE`.
-		if (code !== undefined) return { source: code === word ? i + 1 : i, isFile: false };
-		if (word !== "--" && /^[-+]/.test(word)) continue;
-		if (fromStdin) break;
-		const source = word === "--" ? i + 1 : i;
-		if (source >= words.length || STDIN_PATH.test(words[source])) break;
-		return { source, isFile: isFile && segment.expansions[source].length === 0 };
-	}
-	return { source: "stdin", isFile: false };
-}
-
-/**
- * Positions where the command, or one it launches as in `sudo -u me timeout 5 CMD`, may stand.
- * An unknown command may launch any later word, as in `docker exec -i c CMD` or `arch -arm64 CMD`,
- * so all of them count, up to one that only handles data.
- */
-function launchedAt(segment: ShellSegment): number[] {
-	const { words } = segment;
-	let at = commandIndex(segment);
-	for (;;) {
-		const name = basenameOf(words[at] ?? "");
-		const launcher = LAUNCHERS.get(name);
-		if (!launcher) {
-			if (at < 0) return [];
-			const end = words.findIndex((word, i) => {
-				const candidate = basenameOf(word);
-				return i >= at && DATA_COMMANDS.has(candidate) && (i === at || !AMBIGUOUS_NAME.test(candidate));
-			});
-			return words.flatMap((_, i) => (i >= at && (end < 0 || i <= end) ? [i] : []));
-		}
-		let operands = launcher.operands ?? 0;
-		for (at += 1; at < words.length; at += 1) {
-			if (launcher.value.test(words[at])) at += 1;
-			else if (!/^-|^\w+=/.test(words[at])) {
-				if (operands === 0) break;
-				operands -= 1;
-			}
-		}
-	}
-}
-
-function scriptPrograms(segment: ShellSegment): Program[] {
-	return launchedAt(segment).flatMap((at) => {
-		const options = SCRIPT_RUNNERS.find(({ name }) => name.test(basenameOf(segment.words[at])));
-		if (!options) return [];
-		// `deno run -` and `bun run -` name the program after a subcommand.
-		return programOf(segment, segment.words[at + 1] === "run" ? at + 1 : at, options) ?? [];
-	});
-}
-
-function shellPrograms(segment: ShellSegment): Program[] {
-	const { words } = segment;
-	const command = commandIndex(segment);
-	const positions = new Set(launchedAt(segment));
-	if (command >= 0) positions.add(command);
-	const programs: Program[] = [];
-	for (const i of [...positions].sort((a, b) => a - b)) {
-		const word = words[i];
-		if (word === undefined) continue;
-		const name = basenameOf(word.replace(/^--entrypoint=/, ""));
-		// `docker run --entrypoint sh IMAGE ARGS`: the image stands between the shell and its arguments.
-		const isEntrypoint = SHELL_RUNNER.test(name) && (word.startsWith("--entrypoint=") || words[i - 1] === "--entrypoint");
-		if (i === command && /^(?:source|\.)$/.test(word)) {
-			const program = programOf(segment, i, { value: /^(?!)/, info: /^(?!)/ });
-			return program ? [program] : [];
-		}
-		if (ARGUMENT_RUNNER.test(name) || isEntrypoint) {
-			// `ssh host` and `su` start a shell that reads stdin.
-			programs.push({ source: "stdin", isFile: false });
-			for (let source = i + 1; source < words.length; source += 1) programs.push({ source, isFile: false });
-		} else if (SHELL_RUNNER.test(name)) {
-			const program = programOf(segment, i, SHELL_OPTIONS);
-			if (program) programs.push(program);
-			// What follows a script file is its arguments.
-			if (program?.isFile) break;
-		}
-	}
-	return programs;
-}
-
-/** Split an `env -S` string roughly the way env does: whitespace and quotes, no shell operators. */
-function splitEnvString(text: string): string[] {
-	const words: string[] = [];
-	let word = "";
-	let hasWord = false;
-	let quote: "'" | '"' | null = null;
-	for (let i = 0; i < text.length; i += 1) {
-		const ch = text[i];
-		if (quote !== null) {
-			if (ch === quote) quote = null;
-			else if (ch === "\\" && quote === '"' && i + 1 < text.length) {
-				i += 1;
-				word += text[i];
-			} else word += ch;
-		} else if (ch === "'" || ch === '"') {
-			quote = ch;
-			hasWord = true;
-		} else if (ch === "\\" && i + 1 < text.length) {
-			i += 1;
-			word += text[i];
-			hasWord = true;
-		} else if (/\s/.test(ch)) {
-			if (hasWord) {
-				words.push(word);
-				word = "";
-				hasWord = false;
-			}
-		} else {
-			word += ch;
-			hasWord = true;
-		}
-	}
-	if (hasWord) words.push(word);
-	return words;
-}
-
-function shellQuote(word: string): string {
-	return `'${word.replaceAll("'", "'\\''")}'`;
-}
-
-/** Commands run through `env -S STRING`, where STRING is split into the command and its arguments. */
-function envSplitPrograms(segment: ShellSegment): Array<{ text: string; downloaded: boolean }> {
-	const { words } = segment;
+function checkDownloads(segment: ShellSegment, findings: Findings): void {
+	const find = (pattern: RegExp) => segment.words.findIndex((word) => pattern.test(basenameOf(word)));
 	const at = commandIndex(segment);
-	if (basenameOf(words[at] ?? "") !== "env") return [];
-	for (let i = at + 1; i < words.length; i += 1) {
-		const word = words[i];
-		let split: string | undefined;
-		let splitIndex = i;
-		// `-S` may follow flags that take no value, as in `env -vS STRING`.
-		const flags = /^-[0iv]*S/.exec(word)?.[0];
-		if (word === flags || word === "--split-string") {
-			if (i + 1 >= words.length) return [];
-			i += 1;
-			split = words[i];
-			splitIndex = i;
-		} else if (flags !== undefined) {
-			split = word.slice(flags.length);
-		} else if (word.startsWith("--split-string=")) {
-			split = word.slice("--split-string=".length);
-		}
-		if (split === undefined) {
-			if (word === "-u" || word === "--unset" || word === "-C" || word === "--chdir" || word === "-P") i += 1;
-			else if (!/^-/.test(word) && !/^\w+=/.test(word)) break;
-			continue;
-		}
-		const rest = words.slice(i + 1);
-		const text = [...splitEnvString(split), ...rest].map(shellQuote).join(" ");
-		const downloaded = segment.expansions[splitIndex]?.some(isDownload) ?? false;
-		return [{ text, downloaded }];
-	}
-	return [];
-}
-
-/**
- * `curl … | bash`, `bash -c "$(curl …)"`, `bash <(curl …)`, `bash < <(curl …)`, `$(curl …)`.
- * A download that is only an argument or the stdin of a script file, as in
- * `curl … | bash x.sh`, is data. Piped into other shell code it may still be run.
- */
-function checkDownloads(segment: ShellSegment, piped: boolean, onStdin: boolean, findings: Findings): void {
-	const isRun = ({ source }: Program) =>
-		source === "stdin" ? piped || onStdin : (segment.expansions[source] ?? []).some(isDownload);
-	const at = commandIndex(segment);
-	const [first] = segment.expansions[at] ?? [];
-	const isCommand = first !== undefined && !first.startsWith("<(") && segment.words[at].startsWith(first) && isDownload(first);
-	if (isCommand || shellPrograms(segment).some((program) => isRun(program) || (piped && !program.isFile))) {
-		findings.labels.add(REMOTE_SCRIPT_LABEL);
-	}
-	if (scriptPrograms(segment).some(isRun)) findings.labels.add(REMOTE_CODE_LABEL);
+	const shell = segment.words[at] === "source" || segment.words[at] === "." ? at : find(SHELL_RUNNER);
+	if (runsDownload(segment, shell)) findings.labels.add(REMOTE_SCRIPT_LABEL);
+	if (runsDownload(segment, find(SCRIPT_RUNNER))) findings.labels.add(REMOTE_CODE_LABEL);
 }
 
 function runsScriptFile(segment: ShellSegment): boolean {
@@ -459,8 +213,7 @@ function inspectRaw(command: string, findings: Findings): void {
 	if (mayWrite && tokens.some(isProtectedPath)) findings.protectedWrite = true;
 }
 
-/** `stdinDownload`: the code is run by a shell whose stdin is a download, so its commands may read it. */
-function inspect(command: string, findings: Findings, depth = 0, stdinDownload = false): void {
+function inspect(command: string, findings: Findings, depth = 0): void {
 	const { pipelines, complete } = parseShell(command);
 	if (!complete || depth > MAX_NESTING) inspectRaw(command, findings);
 
@@ -472,7 +225,10 @@ function inspect(command: string, findings: Findings, depth = 0, stdinDownload =
 	for (const pipeline of pipelines) {
 		const feedsShell = pipeline.some((segment) => hasCommand(segment, SHELL_RUNNER));
 		const feedsCode = pipeline.some((segment) => hasCommand(segment, CODE_RUNNER));
-		const download = stdinDownload ? 0 : pipeline.findIndex(outputsDownload);
+		const download = pipeline.findIndex((segment) => hasCommand(segment, DOWNLOADER));
+		const fed = download >= 0 ? pipeline.slice(download + 1).filter(mayRunInput) : [];
+		if (fed.some((segment) => hasCommand(segment, SHELL_RUNNER))) findings.labels.add(REMOTE_SCRIPT_LABEL);
+		if (fed.some(runsStdin)) findings.labels.add(REMOTE_CODE_LABEL);
 		// Text that a shell, a job or a script written here may run is not just text.
 		const writesFile = pipeline.some(
 			(segment) => hasCommand(segment, /^tee$/) || segment.writeTargets.some((target) => target !== "/dev/null"),
@@ -480,35 +236,17 @@ function inspect(command: string, findings: Findings, depth = 0, stdinDownload =
 		const mayRunText =
 			feedsShell || feedsCode || pipeline.some((segment) => hasCommand(segment, JOB_RUNNER)) || (runsSomething && writesFile);
 
-		for (const [position, segment] of pipeline.entries()) {
+		for (const segment of pipeline) {
 			const textOnly = onlyHandlesText(segment);
 			if (!textOnly || mayRunText) {
 				applyRules(segment.words.map((word) => (/\s/.test(word) ? "QUOTED" : word)).join(" "), findings);
 			}
-			const piped = download >= 0 && position > download;
-			const onStdin = piped || (stdinDownload && position === 0) || segment.stdin.some(isDownload);
-			if (!textOnly) checkDownloads(segment, piped, onStdin, findings);
-			if (depth <= MAX_NESTING) {
-				for (const text of optionCommands(segment)) inspect(text, findings, depth + 1);
-				for (const { text, downloaded } of envSplitPrograms(segment)) {
-					if (downloaded) findings.labels.add(REMOTE_SCRIPT_LABEL);
-					inspect(text, findings, depth + 1, onStdin);
-				}
-			}
+			if (!textOnly) checkDownloads(segment, findings);
 			if (writesProtectedPath(segment)) findings.protectedWrite = true;
 
-			// Substitutions this shell expands were parsed as their own pipelines; do not read them again as source.
-			const texts = segment.words.map((word, i) =>
-				segment.expansions[i].reduce((text, part) => text.replace(part, () => "EXPANDED"), word),
-			);
-			const quoted = texts.filter((word) => /\s/.test(word));
+			const quoted = segment.words.filter((word) => /\s/.test(word));
 			if (feedsShell && depth <= MAX_NESTING) {
 				for (const text of [...quoted, ...segment.heredocs]) inspect(text, findings, depth + 1);
-				if (onStdin && !textOnly) {
-					for (const { source, isFile } of shellPrograms(segment)) {
-						if (source !== "stdin" && !isFile && texts[source]) inspect(texts[source], findings, depth + 1, true);
-					}
-				}
 			}
 			if (feedsCode) for (const text of quoted) applyRules(text, findings);
 			// `cat > x.sh <<EOF … EOF` then `./x.sh` runs the body from a later command.
