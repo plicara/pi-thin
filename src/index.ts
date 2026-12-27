@@ -169,19 +169,17 @@ function safeSessionId(ctx: ExtensionContext): string | null {
 }
 
 /**
- * Entries of this session the model can already see. Without this the user's
+ * Entries the model can already see. Without this the user's
  * own question matches every word of a query and hides the older answers.
  * Entries that compaction dropped from context stay searchable.
  */
-function entriesInContext(ctx: ExtensionContext): { sessionId: string; entryIds: string[] } | undefined {
-	const sessionId = safeSessionId(ctx);
-	if (!sessionId) return undefined;
+function entriesInContext(ctx: ExtensionContext): Array<{ id: string; ts: string }> | undefined {
 	try {
 		const branch = ctx.sessionManager.getBranch() as unknown as Array<Record<string, unknown>>;
 		const compaction = branch.findLastIndex((entry) => entry.type === "compaction");
 		const firstKept = branch.findIndex((entry) => entry.id === branch[compaction]?.firstKeptEntryId);
 		const start = compaction < 0 ? 0 : firstKept >= 0 ? firstKept : compaction;
-		return { sessionId, entryIds: branch.slice(start).map((entry) => String(entry.id)) };
+		return branch.slice(start).map((entry) => ({ id: String(entry.id), ts: String(entry.timestamp ?? "") }));
 	} catch {
 		return undefined;
 	}

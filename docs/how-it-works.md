@@ -22,6 +22,7 @@ Sessions come from the agent folder's `sessions/`, `PI_CODING_AGENT_SESSION_DIR`
 - Every regular `*.jsonl` file in those folders, on all branches, including messages from before a compaction. Symlinks and malformed lines are skipped.
 - User and assistant text, tool calls and results, bash commands with their output, summaries, and custom messages. System prompts and thinking are left out.
 - Long entries in full, in chunks of about 8,000 characters. A search returns each entry once, at its best match.
+- Forked sessions, which repeat their parent's entries. A search returns one copy, and none if the entry is already in context.
 - Not pi-thin's own tool calls. Pi saves a call before running it, so `log_search` would find its own query first. `log_read` still shows them.
 
 **Keeping it current**
@@ -46,13 +47,13 @@ Entries are stored with Pi's UTC timestamps. The tools show them in local time w
 
 In thin mode, a command that matches the rules below needs a yes from you. Without a UI it is blocked.
 
-**Commands:** recursive `rm` (`-r`/`-R`/`--recursive`), forced `rm` (`-f`/`--force`), `find -delete`, `sudo`, `git reset --hard`, `git push --force`/`-f`, `git clean -f`, `git checkout/restore .`, `chmod/chown 777`, `dd of=/dev/…`, `mkfs`, `drop/truncate database|schema|table`, `curl|wget … | sh`.
+**Commands:** recursive `rm` (`-r`/`-R`/`--recursive`), forced `rm` (`-f`/`--force`), `find -delete`, `sudo`, `git reset --hard`, `git push --force`/`-f`, `git clean -f`, `git checkout/restore .`, `chmod/chown 777`, `dd of=/dev/…`, `mkfs`, `drop/truncate database|schema|table`, and downloads that are run: `curl|wget … | sh`, `bash -c "$(curl …)"`, `bash <(curl …)`, `curl … | python3`.
 
 **Protected paths** (for `write`/`edit` and conservative bash write/delete detection): `.env` and `.env.*` except obvious templates (`example`, `sample`, `template`, `dist`), `credentials.json`, `secrets.json`, `secret.json`, `auth.json`, `id_rsa`, `id_ed25519`, `.netrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, paths under `.ssh/`, `.aws/`, `.git/`.
 
-Without a UI a match is a hard block, so the gate avoids matching text that is only data. `src/shell-words.ts` splits the command first. Quoted strings and heredoc bodies count only when something in the command would run them (`bash -c`, `trap`, `python`, `psql`, `./x.sh`, …), and protected paths count only as redirect targets or arguments of a writing command. Input it cannot parse falls back to matching the raw text.
+Without a UI a match is a hard block, so the gate avoids matching text that is only data. `src/shell-words.ts` splits the command first. Quoted strings and heredoc bodies count only when something in the command would run them (`bash -c`, `trap`, `python`, `psql`, `./x.sh`, …), text given to commands like `grep`, `echo` and `man` counts only when it may be run later, and protected paths count only as redirect targets or arguments of a writing command. Input it cannot parse falls back to matching the raw text.
 
-**Known limits:** commands that write through scripts, base64, python, etc.; plain `rm file` (not forced/recursive) is not gated; `git push origin +ref`, `git checkout -- <dir>` and publish/deploy commands are not gated. It is a speed bump for an agent, not a security boundary. **Use a container/VM for untrusted code.**
+**Known limits:** commands that write through scripts, base64, python, etc.; a download saved to a file and then run; plain `rm file` (not forced/recursive) is not gated; `git push origin +ref`, `git checkout -- <dir>` and publish/deploy commands are not gated. Less common ways to run a download are not chased either: the gate changes when it blocks real work or an agent gets past it by accident. It is a speed bump for an agent, not a security boundary. **Use a container/VM for untrusted code.**
 
 ## Left out on purpose
 
