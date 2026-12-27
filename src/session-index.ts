@@ -65,6 +65,8 @@ export interface SearchHit {
 	/** Character offset of the matching part, for log_read. */
 	offset: number;
 	snippet: string;
+	/** Matches only some of the words. These come after the full matches. */
+	partial: boolean;
 }
 
 export interface SessionSummary {
@@ -758,15 +760,23 @@ export class SessionIndex {
 				.slice(0, limit);
 		};
 
-		let rows = run("AND");
-		if (rows.length === 0 && terms.length > 1) {
-			rows = run("OR");
+		const rows = run("AND");
+		const fullMatches = rows.length;
+		// Fill the remaining places with any-word matches: one old entry that has every
+		// word must not hide a newer one that says the same thing differently.
+		if (fullMatches < limit && terms.length > 1) {
+			const entryKey = (row: Record<string, unknown>) => `${row.sessionId}/${row.entryId}`;
+			const found = new Set(rows.map(entryKey));
+			const partial = run("OR")
+				.filter((row) => !found.has(entryKey(row)))
+				.slice(0, limit - fullMatches);
 			if (sort !== "relevance") {
 				const direction = sort === "oldest" ? 1 : -1;
-				rows.sort((a, b) => direction * String(a.ts).localeCompare(String(b.ts)));
+				partial.sort((a, b) => direction * String(a.ts).localeCompare(String(b.ts)));
 			}
+			rows.push(...partial);
 		}
-		return rows.map((row) => ({
+		return rows.map((row, i) => ({
 			sessionId: String(row.sessionId ?? ""),
 			sessionName: row.sessionName === null || row.sessionName === undefined ? null : String(row.sessionName),
 			cwd: String(row.cwd ?? ""),
@@ -776,6 +786,7 @@ export class SessionIndex {
 			ts: String(row.ts ?? ""),
 			offset: Number(row.chunkOffset ?? 0),
 			snippet: cleanSnippet(row.snippet),
+			partial: i >= fullMatches,
 		}));
 	}
 

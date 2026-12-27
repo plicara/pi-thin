@@ -284,6 +284,10 @@ test("pi-thin extension: toggle, prompt thinning, memory tools, meter, gate, res
 		assert.ok(search.details.hits.length >= 1);
 		assert.equal(search.details.hits[0].sessionId, "sess-smoke-0003");
 
+		assert.doesNotMatch(search.content[0].text, /Partial matches/);
+		const partial = await pi._tools.get("log_search").execute("c1b", { query: "Lisbon missingword" }, undefined, undefined, ctx);
+		assert.match(partial.content[0].text, /Partial matches, with only some of the words:\n1\. /);
+
 		const list = await pi._tools.get("log_list").execute("c2", { limit: 5 }, undefined, undefined, ctx);
 		assert.match(list.content[0].text, /sess-smoke-0003/);
 		assert.match(list.content[0].text, /Smoke fixture/);

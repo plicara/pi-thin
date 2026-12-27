@@ -367,8 +367,8 @@ test("search does not find pi-thin's own tool traffic, but log_read still shows 
 			),
 		],
 		(index, root) => {
-			assert.deepEqual(index.search({ query: "quokka deploy window" }).map((hit) => hit.entryId), ["u1"]);
-			assert.deepEqual(index.search({ query: "checking quokka" }).map((hit) => hit.entryId), ["q3"]);
+			assert.deepEqual(index.search({ query: "quokka deploy window" }).map((hit) => hit.entryId), ["u1", "q3"]);
+			assert.deepEqual(index.search({ query: "checking quokka" }).map((hit) => hit.entryId), ["q3", "u1"]);
 			assert.equal(index.search({ query: "hiddenarg" }).length, 0);
 			const { entries } = index.read({ session: "sess-one", entryId: "q1", roots: [root] });
 			assert.match(entries[1].text, /\[tool call\] log_search: query: quokka/);
@@ -419,6 +419,25 @@ test("matches deep inside a long entry are found once, with an offset log_read a
 			const { entries } = index.read({ session: "sess-one", entryId: "r1", offset: hit.offset, roots: [root] });
 			assert.match(entries[0].text, /checksum mismatch on shard 37/);
 			assert.deepEqual(index.search({ query: "shard", limit: 5 }).map((h) => h.entryId).sort(), ["r1", "u1"]);
+		},
+	);
+});
+
+test("partial matches fill the places that full matches leave", () => {
+	const user = (id, text, ts) => message(id, null, "user", text, ts);
+	withIndex(
+		[
+			user("aug", "Doing yoga twice a week helps with my anxiety", TS1),
+			user("nov", "I now go to yoga classes three times a week", TS2),
+			user("other", "The build is green", TS2),
+		],
+		(index) => {
+			const ids = (options) => index.search(options).map((hit) => `${hit.entryId}${hit.partial ? " partial" : ""}`);
+			assert.deepEqual(ids({ query: "yoga anxiety" }), ["aug", "nov partial"]);
+			assert.deepEqual(ids({ query: "yoga anxiety", sort: "newest" }), ["aug", "nov partial"], "full matches stay first");
+			assert.deepEqual(ids({ query: "yoga anxiety", limit: 1 }), ["aug"]);
+			assert.deepEqual(ids({ query: "yoga missingword", sort: "oldest" }), ["aug partial", "nov partial"]);
+			assert.deepEqual(ids({ query: "yoga", sort: "oldest" }), ["aug", "nov"]);
 		},
 	);
 });
