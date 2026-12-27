@@ -53,7 +53,7 @@ In thin mode, a command that matches the rules below needs a yes from you. Witho
 
 Without a UI a match is a hard block, so the gate avoids matching text that is only data. `src/shell-words.ts` splits the command first. Quoted strings and heredoc bodies count only when something in the command would run them (`bash -c`, `trap`, `python`, `psql`, `./x.sh`, …), text given to commands like `grep`, `echo` and `man` counts only when it may be run later (or is a program they start, as in `rg --pre CMD`), and protected paths count only as redirect targets or arguments of a writing command. Input it cannot parse falls back to matching the raw text.
 
-**Known limits:** commands that write through scripts, base64, python, etc.; a download saved to a file and then run, or piped out of a group (`(curl …) | sh`) or into `>(sh)`; plain `rm file` (not forced/recursive) is not gated; `git push origin +ref`, `git checkout -- <dir>` and publish/deploy commands are not gated. It is a speed bump for an agent, not a security boundary. **Use a container/VM for untrusted code.**
+**Known limits:** commands that write through scripts, base64, python, etc.; a download saved to a file and then run, or piped out of a group (`(curl …) | sh`) or into `>(sh)`, or run by a tool the gate does not know as an interpreter (`uv run -`, `npx tsx -`, `builtin source /dev/stdin`); plain `rm file` (not forced/recursive) is not gated; `git push origin +ref`, `git checkout -- <dir>` and publish/deploy commands are not gated. It is a speed bump for an agent, not a security boundary. **Use a container/VM for untrusted code.**
 
 ## Left out on purpose
 

@@ -162,16 +162,20 @@ const LAUNCHERS = new Map<string, { value: RegExp; operands?: number }>([
 	["xargs", { value: /^(?:-[adEILnPs]|--(?:arg-file|delimiter|max-args|max-procs|max-lines|replace))$/ }],
 	["chroot", { value: /^(?!)/, operands: 1 }],
 ]);
-/** Launchers with their own subcommands, where the command may be any later word. */
-const REMOTE_LAUNCHERS = new Set([
-	"su", "ssh", "docker", "podman", "kubectl", "nix", "uv", "poetry", "pipenv", "conda", "mise", "npx", "bunx",
-]);
 const DOWNLOADER = /^(?:curl|wget)$/;
 /** Commands that only search or print their arguments, so `grep sudo` is not a use of sudo. */
 const TEXT_COMMANDS = new Set([
 	"grep", "egrep", "fgrep", "rg", "ag", "ack", "echo", "printf", "cat", "head", "tail", "wc", "ls",
 	"man", "whatis", "apropos", "which", "whereis", "type", "hash",
 ]);
+/** Commands that treat what they read as data, so in `jq bash` or `tar -C node` the last word is only an argument. */
+const DATA_COMMANDS = new Set([
+	...TEXT_COMMANDS, "jq", "yq", "git", "gh", "sort", "uniq", "cut", "tr", "sed", "awk", "gawk", "tee", "tar", "bsdtar", "unzip",
+	"gzip", "gunzip", "zcat", "xz", "base64", "shasum", "sha256sum", "md5sum", "diff", "less", "more", "bat", "pygmentize", "column",
+	"dd", "cp", "mv", "install",
+]);
+/** Data commands whose names are also common users, containers or subcommands, as in `gosu git bash`. */
+const AMBIGUOUS_NAME = /^(?:git|gh|install)$/;
 /** Options and variables that make a text command run a program. */
 const COMMAND_OPTIONS = new Map<string, RegExp>([
 	["rg", /^--(?:pre|hostname-bin)(?:=|$)/],
@@ -266,183 +270,25 @@ function programOf(segment: ShellSegment, runner: number, options: ProgramOption
 	return { source: "stdin", isFile: false };
 }
 
-/** Skip options and option values before the command word. */
-function skipOptions(words: string[], start: number, value: RegExp): number {
-	let i = start;
-	while (i < words.length) {
-		const word = words[i];
-		if (word === "--") return i + 1;
-		if (/^-/.test(word) && word !== "-") {
-			i += !word.includes("=") && value.test(word) ? 2 : 1;
-			continue;
-		}
-		break;
-	}
-	return i;
-}
-
-const DOCKER_GLOBAL_VALUE = /^(?:-[Hcl]|--(?:host|log-level|config|context|tlscacert|tlscert|tlskey))$/;
-const DOCKER_EXEC_VALUE = /^(?:-[euw]|--(?:env|env-file|user|workdir|detach-keys|platform))$/;
-const DOCKER_RUN_FLAGS = new Set([
-	"-d", "-i", "-t", "-P", "-q",
-	"--detach", "--interactive", "--tty", "--rm", "--privileged", "--init", "--read-only",
-	"--oom-kill-disable", "--publish-all", "--no-healthcheck", "--sig-proxy", "--disable-content-trust", "--quiet",
-]);
-const KUBECTL_VALUE =
-	/^(?:-[cfnls]|--(?:container|filename|namespace|context|kubeconfig|selector|server|token|user|cluster|request-timeout|pod-running-timeout|cache-dir|certificate-authority|client-certificate|client-key|password|username))$/;
-
-function dockerExecCommand(words: string[], start: number): number[] {
-	const container = skipOptions(words, start, DOCKER_EXEC_VALUE);
-	let command = container + 1;
-	if (words[command] === "--") command += 1;
-	return command < words.length ? [command] : [];
-}
-
-function dockerRunCommand(words: string[], start: number): number[] {
-	let i = start;
-	while (i < words.length) {
-		const word = words[i];
-		if (word === "--") {
-			i += 1;
-			break;
-		}
-		if (!/^-/.test(word) || word === "-") break;
-		if (DOCKER_RUN_FLAGS.has(word) || word.includes("=")) {
-			i += 1;
-			continue;
-		}
-		if (/^-[a-zA-Z]+$/.test(word)) {
-			i += "acehlmpuvw".includes(word[word.length - 1]) ? 2 : 1;
-			continue;
-		}
-		// Long options take a value unless they are in the flag list above.
-		i += 2;
-	}
-	const image = i;
-	if (image >= words.length) return [];
-	const positions = [image];
-	if (image + 1 < words.length) positions.push(image + 1);
-	return positions;
-}
-
-function dockerCommands(words: string[], at: number): number[] {
-	let i = at + 1;
-	while (i < words.length && /^-/.test(words[i]) && words[i] !== "-") {
-		i += !words[i].includes("=") && DOCKER_GLOBAL_VALUE.test(words[i]) ? 2 : 1;
-	}
-	const sub = words[i];
-	if (sub === undefined) return [];
-	i += 1;
-	if (sub === "exec") return dockerExecCommand(words, i);
-	if (sub === "run" || sub === "create") return dockerRunCommand(words, i);
-	if (sub === "compose") {
-		while (i < words.length && /^-/.test(words[i]) && words[i] !== "-") i += 1;
-		const action = words[i];
-		i += 1;
-		if (action === "exec") return dockerExecCommand(words, i);
-		if (action === "run") return dockerRunCommand(words, i);
-	}
-	return [];
-}
-
-function kubectlCommands(words: string[], at: number): number[] {
-	let i = at + 1;
-	while (i < words.length && /^-/.test(words[i]) && words[i] !== "-") {
-		i += !words[i].includes("=") && KUBECTL_VALUE.test(words[i]) ? 2 : 1;
-	}
-	if (words[i] !== "exec") return [];
-	i += 1;
-	while (i < words.length) {
-		const word = words[i];
-		if (word === "--") {
-			i += 1;
-			break;
-		}
-		if (/^-/.test(word) && word !== "-") {
-			i += !word.includes("=") && KUBECTL_VALUE.test(word) ? 2 : 1;
-			continue;
-		}
-		break;
-	}
-	// First operand is the pod; the next word (after optional --) is the command.
-	i += 1;
-	if (words[i] === "--") i += 1;
-	return i < words.length ? [i] : [];
-}
-
-const RUN_LAUNCHERS = new Map<string, { subcommands: string[]; globalValue: RegExp; value: RegExp }>([
-	[
-		"uv",
-		{
-			subcommands: ["run"],
-			globalValue: /^(?:-C|--(?:directory|project|config-file|cache-dir|python|python-preference|color|group))$/,
-			value: /^(?:-p|--(?:with|with-editable|with-requirements|python|project|directory|env-file|group|extra|package|script|config-file|index-strategy|index-url|extra-index-url|resolution|prerelease|fork-strategy|constraints|override|build-constraints))$/,
-		},
-	],
-	[
-		"poetry",
-		{
-			subcommands: ["run"],
-			globalValue: /^(?:-C|--(?:directory|project))$/,
-			value: /^(?:-C|--(?:with|without|only|extras|group|directory|project))$/,
-		},
-	],
-	["pipenv", { subcommands: ["run"], globalValue: /^(?:--(?:project|venv|python))$/, value: /^(?!)/ }],
-	[
-		"conda",
-		{
-			subcommands: ["run"],
-			globalValue: /^(?:--(?:json|debug|quiet|verbose))$/,
-			value: /^(?:-n|--name|-p|--prefix|--cwd|--platform)$/,
-		},
-	],
-	[
-		"mise",
-		{
-			subcommands: ["exec", "x"],
-			globalValue: /^(?:-C|--cd|--(?:config|config-file|env|profile))$/,
-			value: /^(?:-C|--cd|--(?:config|config-file|env|profile|tool))$/,
-		},
-	],
-]);
-
-function positionalAfter(words: string[], start: number, value: RegExp): number | undefined {
-	const index = skipOptions(words, start, value);
-	return index < words.length ? index : undefined;
-}
-
-function remoteCommands(words: string[], at: number, name: string): number[] {
-	if (name === "ssh" || name === "su") return [at];
-	if (name === "docker" || name === "podman") return dockerCommands(words, at);
-	if (name === "kubectl") return kubectlCommands(words, at);
-	if (name === "npx" || name === "bunx") {
-		const index = positionalAfter(
-			words,
-			at + 1,
-			/^(?:-[pwc]|--(?:package|call|node-options|npm|cache|registry|workspace|userconfig))$/,
-		);
-		return index === undefined ? [] : [index];
-	}
-	const launcher = RUN_LAUNCHERS.get(name);
-	if (!launcher) return [];
-	const sub = positionalAfter(words, at + 1, launcher.globalValue);
-	if (sub === undefined) return [];
-	let start = sub + 1;
-	if (words[sub] === "tool" && words[start] === "run") start += 1;
-	else if (!launcher.subcommands.includes(words[sub])) return [];
-	const command = positionalAfter(words, start, launcher.value);
-	return command === undefined ? [] : [command];
-}
-
-/** Positions where the command, or one it launches as in `sudo -u me timeout 5 CMD`, may stand. */
+/**
+ * Positions where the command, or one it launches as in `sudo -u me timeout 5 CMD`, may stand.
+ * An unknown command may launch any later word, as in `docker exec -i c CMD` or `arch -arm64 CMD`,
+ * so all of them count, up to one that only handles data.
+ */
 function launchedAt(segment: ShellSegment): number[] {
 	const { words } = segment;
 	let at = commandIndex(segment);
 	for (;;) {
 		const name = basenameOf(words[at] ?? "");
-		if (REMOTE_LAUNCHERS.has(name)) return remoteCommands(words, at, name);
 		const launcher = LAUNCHERS.get(name);
-		if (!launcher) return words[at] === undefined ? [] : [at];
+		if (!launcher) {
+			if (at < 0) return [];
+			const end = words.findIndex((word, i) => {
+				const candidate = basenameOf(word);
+				return i >= at && DATA_COMMANDS.has(candidate) && (i === at || !AMBIGUOUS_NAME.test(candidate));
+			});
+			return words.flatMap((_, i) => (i >= at && (end < 0 || i <= end) ? [i] : []));
+		}
 		let operands = launcher.operands ?? 0;
 		for (at += 1; at < words.length; at += 1) {
 			if (launcher.value.test(words[at])) at += 1;
@@ -472,12 +318,14 @@ function shellPrograms(segment: ShellSegment): Program[] {
 	for (const i of [...positions].sort((a, b) => a - b)) {
 		const word = words[i];
 		if (word === undefined) continue;
-		const name = basenameOf(word);
+		const name = basenameOf(word.replace(/^--entrypoint=/, ""));
+		// `docker run --entrypoint sh IMAGE ARGS`: the image stands between the shell and its arguments.
+		const isEntrypoint = SHELL_RUNNER.test(name) && (word.startsWith("--entrypoint=") || words[i - 1] === "--entrypoint");
 		if (i === command && /^(?:source|\.)$/.test(word)) {
 			const program = programOf(segment, i, { value: /^(?!)/, info: /^(?!)/ });
 			return program ? [program] : [];
 		}
-		if (ARGUMENT_RUNNER.test(name)) {
+		if (ARGUMENT_RUNNER.test(name) || isEntrypoint) {
 			// `ssh host` and `su` start a shell that reads stdin.
 			programs.push({ source: "stdin", isFile: false });
 			for (let source = i + 1; source < words.length; source += 1) programs.push({ source, isFile: false });
@@ -540,13 +388,15 @@ function envSplitPrograms(segment: ShellSegment): Array<{ text: string; download
 		const word = words[i];
 		let split: string | undefined;
 		let splitIndex = i;
-		if (word === "-S" || word === "--split-string") {
+		// `-S` may follow flags that take no value, as in `env -vS STRING`.
+		const flags = /^-[0iv]*S/.exec(word)?.[0];
+		if (word === flags || word === "--split-string") {
 			if (i + 1 >= words.length) return [];
 			i += 1;
 			split = words[i];
 			splitIndex = i;
-		} else if (word.startsWith("-S") && word.length > 2) {
-			split = word.slice(2);
+		} else if (flags !== undefined) {
+			split = word.slice(flags.length);
 		} else if (word.startsWith("--split-string=")) {
 			split = word.slice("--split-string=".length);
 		}
