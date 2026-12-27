@@ -235,6 +235,7 @@ function formatSearchHits(hits: SearchHit[], scope: SearchScope, current: string
 	];
 	hits.forEach((hit, index) => {
 		const sessionName = hit.sessionName ? `"${hit.sessionName}"` : "(unnamed)";
+		if (hit.partial && !hits[index - 1]?.partial) lines.push("Partial matches, with only some of the words:");
 		lines.push(
 			`${index + 1}. [${hit.role}] ${formatWhen(hit.ts)} · session ${hit.sessionId}${thisSession(hit.sessionId, current)} ${sessionName} · cwd ${hit.cwd || "unknown"}`,
 			`   entry ${hit.entryId} · kind ${hit.kind}`,

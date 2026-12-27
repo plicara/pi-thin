@@ -77,6 +77,6 @@ The model uses these alongside `bash`.
 - `since` / `until`: local dates as `YYYY-MM-DD`, inclusive.
 - `sort: "oldest"`: shows when something first came up.
 
-Each result includes the `log_read(…)` call that opens it. Hits from the current conversation are marked, because similar sessions can hold different values. Entries still in context are left out, since the user's own question would match every search word; entries dropped by compaction stay searchable.
+Entries with every search word come first. If they do not fill the list, entries with only some of the words follow, marked as partial matches. Each result includes the `log_read(…)` call that opens it. Hits from the current conversation are marked, because similar sessions can hold different values. Entries still in context are left out, since the user's own question would match every search word; entries dropped by compaction stay searchable.
 
 **`log_read`** accepts a session id or a unique prefix of at least 4 characters. Results stay under Pi's limit of 50 KB or 2,000 lines, and anything cut short ends with the call that continues it.
